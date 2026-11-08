@@ -1,0 +1,33 @@
+CREATE TABLE user (
+    user_id INT NOT NULL, PK,             
+    email VARCHAR(320) NOT NULL, UNIQUE,
+    hashed_password VARCHAR(1024) NOT NULL,
+    username VARCHAR(256) UNIQUE, NOT NULL,
+    display_name VARCHAR(100)
+    ## надо подумать будет про аватарки если хотим, то их тоже надо хранить
+    is_active BOOLEAN NOT NULL,
+    is_superuser BOOLEAN NOT NULL,
+    is_verified BOOLEAN NOT NULL,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE user_sessions (
+    id_session INT PK,
+    user_id INT FK(user.user_id),
+    refresh_token_hash TEXT UNIQUE,
+)
+
+CREATE TABLE workspaces (
+    id_workspase INT PK,
+    name VARCHAR(128) NOT NULL, 
+    description TEXT,
+)
+# таблица для связи пользователей и рабочих пространств тк они у нас многие ко многим
+CREATE TABLE workspace_members (
+    id_member INT PK,
+    workspase_id INT FK(workspaces.id_workspase),
+    user_id INT FK(users.user_id),
+    role VARCHAR(30) NOT NULL,
+    join_time TIMESTAMP,
+)
+# надо будет сделать UNIQUE(workspace_id, user_id) чтобы одного пользователя нельзя было несколько раз в одно и тоже рабочее пространство добавлять
