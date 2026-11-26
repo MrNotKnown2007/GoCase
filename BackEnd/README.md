@@ -1,56 +1,240 @@
-# Notion Clone — Backend (Auth MVP)
+# GoCase — Backend
 
-Минимальный бэкенд на FastAPI с JWT-аутентификацией (access + refresh) на базе fastapi-users. Подходит как стартовая точка для мультиплатформенного продукта (веб + мобилка + десктоп).
+Серверная часть GoCase — веб-приложения для организации рабочих пространств, страниц, документов и таблиц.
 
-## Стек
+На текущем этапе реализована интеграция клиентской части Flutter с сервером FastAPI через Dio и базовая система пользовательских аккаунтов.
 
-FastAPI, fastapi-users[sqlalchemy], SQLAlchemy 2.x (async), aiosqlite (SQLite для локальной разработки), JWT (access — 1 час, refresh — 30 дней).
+## Технологии
 
-## Структура проекта
-.
-├── requirements.txt
-├── main.py # точка входа, подключение роутеров, /refresh
-├── db.py # модель User, движок и сессии БД
-├── schemas.py # Pydantic-схемы UserRead / UserCreate / UserUpdate
-└── users.py # UserManager, JWT-стратегии, кастомный backend с refresh
+- Python (рекомендуется 3.11 или 3.12)
+- FastAPI, Uvicorn
+- FastAPI Users
+- SQLAlchemy 2.0, aiosqlite, SQLite
+- Pydantic, python-dotenv
+- JWT (access и refresh токены)
+- Flutter + Dio — клиент API
 
+## Реализованный функционал
 
-## Что реализовано
+- Проверка доступности API.
+- Регистрация с email, паролем и необязательным именем пользователя.
+- Валидация email и минимальной длины пароля (8 символов).
+- Хеширование паролей перед сохранением в БД.
+- Авторизация по email и паролю, выдача access и refresh токенов.
+- Получение профиля авторизованного пользователя.
+- Выход из аккаунта с отзывом access-токена в памяти сервера.
+- API обновления access-токена, изменения профиля и пароля.
+- CORS для локального Flutter Web.
+- Интеграция регистрации, входа, получения профиля и выхода с Flutter через Dio.
 
-**db.py** — модель User (наследует SQLAlchemyBaseUserTableUUID, то есть id/email/hashed_password/is_active/is_verified/is_superuser уже готовы), асинхронный движок create_async_engine, фабрика сессий async_sessionmaker с expire_on_commit=False, зависимость get_async_session, адаптер SQLAlchemyUserDatabase через get_user_db, функция create_db_and_tables для создания таблиц при старте.
+## Архитектура
 
-**schemas.py** — Pydantic-контракты API: UserRead (что отдаём наружу, без пароля), UserCreate (email + password при регистрации), UserUpdate (что можно обновить). Параметризованы UUID, чтобы совпадать с типом ID модели.
+```text
+Flutter (Dart + Dio)
+        | HTTP / REST API / JWT
+        v
+FastAPI + FastAPI Users
+        | SQLAlchemy (async) + aiosqlite
+        v
+SQLite (test.db)
+```
 
-**users.py** — SECRET-константа для подписи JWT; UserManager (наследует UUIDIDMixin + BaseUserManager, умеет хешировать/проверять пароли, генерировать токены сброса пароля и верификации email, имеет хук on_after_register); фабрика get_user_manager; две JWTStrategy — get_access_strategy (3600 секунд) и get_refresh_strategy (30 дней); Pydantic-схема BearerResponseWithRefresh (access_token + refresh_token + token_type); кастомный BearerTransportWithRefresh, переопределяющий get_login_response для возврата обоих токенов; кастомный AuthenticationBackendWithRefresh, переопределяющий login для генерации пары токенов при входе; сборка bearer_transport + auth_backend + объект FastAPIUsers; зависимость current_active_user для защиты маршрутов.
+## Структура Backend
 
-**main.py** — lifespan-контекст, вызывающий create_db_and_tables при старте; подключение роутеров fastapi-users: auth_router с префиксом /auth/jwt (login/logout), register_router с префиксом /auth (POST /auth/register), reset_password_router и verify_router с префиксом /auth, users_router с префиксом /users; кастомный эндпоинт POST /auth/jwt/refresh, принимающий refresh_token в query, проверяющий его через get_refresh_strategy().read_token() и возвращающий новый access_token (при невалидном токене — 401); защищённый эндпоинт GET /authenticated-route, требующий Bearer-токен через Depends(current_active_user) и возвращающий приветствие с email пользователя.
+```text
+BackEnd/
+├── main.py           # FastAPI, маршруты, CORS, жизненный цикл
+├── db.py             # Модель User, подключение и сессии БД
+├── schemas.py        # Pydantic-схемы запросов и ответов
+├── users.py          # Менеджер пользователей и JWT-авторизация
+├── requirements.txt  # Зависимости Python
+├── .env.example      # Шаблон переменных окружения
+├── .env              # Локальные секреты (не добавляется в Git)
+├── test.db           # Локальная БД (создаётся автоматически)
+└── README.md
+```
 
-## Эндпоинты
+## Локальный запуск
 
-Аутентификация: POST /auth/register (JSON: email, password) — регистрация; POST /auth/jwt/login (form-data: username=email, password) — логин, возвращает access_token + refresh_token; POST /auth/jwt/logout — логаут (no-op для JWT); POST /auth/jwt/refresh (query: refresh_token) — обновление access-токена.
+### 1. Установка зависимостей
 
-Пользователи: GET /users/me — текущий пользователь; PATCH /users/me — обновить себя; GET /users/{id} — пользователь по ID; DELETE /users/{id} — удалить пользователя.
+Из корня репозитория в PowerShell:
 
-Пароль и верификация: POST /auth/forgot-password, POST /auth/reset-password, POST /auth/request-verify-token, POST /auth/verify. Эндпоинты существуют, но письма пока не отправляются — нужен SMTP/провайдер.
-
-Защищённый пример: GET /authenticated-route — требует Authorization: Bearer <access_token>.
-
-## Установка и запуск
+```powershell
+cd BackEnd
 python -m venv .venv
-source .venv/bin/activate # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn main:app --reload
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
 
-Swagger UI: http://127.0.0.1:8000/docs. Корневой / вернёт 404 — это ожидаемо, домашней страницы нет.
+Если активация окружения заблокирована, используйте напрямую `.\.venv\Scripts\python.exe` вместо `python` в командах установки и запуска.
 
-## Как проверить
+### 2. Настройка окружения
 
-1. Регистрация — POST /auth/register с JSON {"email": "test@example.com", "password": "password123"}.
-2. Логин — POST /auth/jwt/login через form-data (username=email, password). В ответе должны быть оба токена: access_token и refresh_token. Наличие refresh_token — главный признак того, что кастомный AuthenticationBackendWithRefresh сработал.
-3. Защищённый эндпоинт — нажать Authorize в Swagger UI, вставить access_token, вызвать GET /authenticated-route. Ожидается {"message": "Hello test@example.com!"}.
-4. Обновление токена — curl -X POST "http://127.0.0.1:8000/auth/jwt/refresh?refresh_token=ВАШ_REFRESH_TOKEN". Ожидается новый access_token.
-5. Негативные сценарии — /authenticated-route без токена → 401; /auth/jwt/refresh с испорченным токеном → 401; логин с неверным паролем → токен не выдаётся.
+Создайте файл `.env` в папке `BackEnd` на основе `.env.example`. Необходимо задать две разные случайные строки длиной не менее 32 символов:
 
-## Ограничения текущей версии (MVP)
+```dotenv
+JWT_SECRET=
+JWT_REFRESH_SECRET=
+```
 
-SECRET захардкожен в users.py — для продакшена нужна переменная окружения (минимум 32 случайных байта). Access и Refresh подписаны одним секретом — технически access можно использовать как refresh; для продакшена нужны разные секреты или поле type в payload с проверкой. Refresh-токен не ротируется и не отзывается — для продакшена хранить refresh в БД с jti, ротировать при обновлении, инвалидировать при логауте. /refresh принимает токен в query — попадёт в логи; для продакшена тело JSON + HTTPS. SQLite только для локальной разработки — для продакшена PostgreSQL + Alembic. Нет rate limiting на /login — уязвимость к брутфорсу; нужен slowapi или reverse proxy. Нет CORS — при подключении веб-фронтенда добавить CORSMiddleware. Email не отправляется — сброс пароля и верификация работают вхолостую.
+Для автоматического создания нового `.env` выполните:
+
+```powershell
+python -c "from pathlib import Path; import secrets; Path('.env').open('x', encoding='utf-8').write('JWT_SECRET='+secrets.token_hex(32)+'\nJWT_REFRESH_SECRET='+secrets.token_hex(32)+'\n')"
+```
+
+Если `.env` уже существует, команда не перезапишет его. Не публикуйте секреты в Git. При изменении ключей ранее выданные токены перестанут работать.
+
+### 3. Запуск сервера
+
+```powershell
+python -m uvicorn main:app --reload --port 8000
+```
+
+- API: http://127.0.0.1:8000
+- Swagger UI: http://127.0.0.1:8000/docs
+- ReDoc: http://127.0.0.1:8000/redoc
+- Проверка доступности: http://127.0.0.1:8000/health
+
+Ответ `/health`:
+
+```json
+{"status": "ok", "service": "Gocase API"}
+```
+
+### 4. Запуск Flutter Web
+
+Во втором терминале из корня репозитория:
+
+```powershell
+cd FrontEnd
+flutter pub get
+flutter run -d chrome --web-port=3000
+```
+
+Backend разрешает запросы с `http://localhost:3000` и `http://127.0.0.1:3000`. Адрес API по умолчанию — `http://127.0.0.1:8000`. При необходимости его можно изменить через `--dart-define=API_BASE_URL=...`.
+
+## API
+
+| Метод | Эндпоинт | Назначение | Успешный статус |
+| --- | --- | --- | --- |
+| GET | `/health` | Проверка доступности API | 200 |
+| POST | `/auth/register` | Регистрация | 201 |
+| POST | `/auth/jwt/login` | Вход и выдача JWT | 200 |
+| POST | `/auth/jwt/logout` | Выход | 204 |
+| POST | `/auth/jwt/refresh` | Обновление access-токена | 200 |
+| GET | `/users/me` | Получение профиля | 200 |
+| PATCH | `/users/me` | Изменение профиля | 200 |
+| POST | `/users/change-password` | Изменение пароля | 200 |
+| GET | `/authenticated-route` | Проверка защищённого маршрута | 200 |
+
+Полный список маршрутов и схем доступен в Swagger UI.
+
+### Регистрация
+
+`POST /auth/register` — `application/json`:
+
+```json
+{
+  "email": "test@example.com",
+  "password": "TestPassword123",
+  "full_name": "Test User"
+}
+```
+
+### Авторизация
+
+`POST /auth/jwt/login` — `application/x-www-form-urlencoded`:
+
+```text
+username=test@example.com&password=TestPassword123
+```
+
+Поле `username` содержит email пользователя. Пример ответа:
+
+```json
+{
+  "access_token": "<access_token>",
+  "refresh_token": "<refresh_token>",
+  "token_type": "bearer"
+}
+```
+
+Access-токен действует 1 час, refresh-токен — 30 дней. Для них используются разные секреты и JWT audience.
+
+### Защищённые запросы
+
+Для получения профиля, изменения данных, смены пароля и выхода передаётся заголовок:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+### Обновление токена
+
+`POST /auth/jwt/refresh` — `application/json`:
+
+```json
+{"refresh_token": "<refresh_token>"}
+```
+
+Возвращает новый access-токен и тип `bearer`.
+
+### Изменение пароля
+
+`POST /users/change-password` — `application/json` и заголовок Authorization:
+
+```json
+{
+  "current_password": "TestPassword123",
+  "new_password": "NewPassword123"
+}
+```
+
+## База данных
+
+На текущем этапе используется SQLite. Файл `BackEnd/test.db` создаётся автоматически при запуске сервера. Данные пользователей сохраняются между перезапусками.
+
+Таблица `user` содержит поля `id` (UUID), `email`, `hashed_password`, `full_name`, `is_active`, `is_superuser`, `is_verified`.
+
+SQLAlchemy `create_all()` не изменяет существующие таблицы. Если старая тестовая БД не содержит `full_name` и регистрация возвращает ошибку `no such column: user.full_name`, остановите сервер и, только если допустимо начать с пустой БД, переименуйте файл:
+
+```powershell
+Rename-Item test.db test.db.bak
+```
+
+После запуска будет создана новая база. Старые аккаунты останутся в резервной копии, но не будут доступны в новой базе. Для сохранения действующих данных нужна миграция схемы.
+
+## Проверка интеграции
+
+Вручную проверены запуск клиента и сервера, соединение через Dio, регистрация, автоматический вход, получение профиля, выход, повторный вход, негативные сценарии и сохранение аккаунта после перезапуска.
+
+Ожидаемая последовательность запросов при регистрации через Flutter:
+
+```text
+POST /auth/register   201 Created
+POST /auth/jwt/login  200 OK
+GET /users/me         200 OK
+```
+
+При некорректных данных ожидаются ответы 4xx или клиентская ошибка валидации, а не 500.
+
+## Ограничения текущей версии
+
+- SQLite используется для локальной разработки; PostgreSQL и Alembic ещё не подключены.
+- Токены не сохраняются между перезагрузками Flutter Web; автоматическое обновление access-токена на клиенте не реализовано.
+- Отзыв access-токенов хранится в памяти процесса и теряется после перезапуска. Refresh-токены при выходе не отзываются.
+- API изменения профиля и пароля есть, но соответствующие формы Flutter пока не интегрированы.
+- Маршруты восстановления пароля и подтверждения email подключены, но отправка писем не настроена.
+- Верхняя граница длины пароля (32 символа по спецификации) пока не проверяется сервером.
+- Рабочие пространства, страницы, таблицы, файлы и разграничение доступа к ним ещё не подключены к Backend.
+- HTTP и локальная конфигурация CORS предназначены для разработки, не для production.
+
+## Правила работы с Git
+
+Не добавляйте в репозиторий `.env`, `.venv/`, `__pycache__/`, `*.pyc`, `*.db`, `*.db.bak` и служебные файлы SQLite (`*.db-wal`, `*.db-shm`, `*.db-journal`). Шаблон `.env.example` и `requirements.txt` должны храниться в Git.
+
+## Следующий этап
+
+Переход с SQLite на PostgreSQL в отдельной ветке `feature/database`. Планируется подключение асинхронного драйвера PostgreSQL, настройка Docker Compose и миграций Alembic с сохранением существующего контракта API.
