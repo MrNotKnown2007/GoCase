@@ -1,6 +1,8 @@
+from os import getenv
 from pathlib import Path
 from typing import AsyncGenerator
 
+from dotenv import load_dotenv
 from fastapi import Depends
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
 from sqlalchemy import event
@@ -9,7 +11,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Одна и та же локальная БД независимо от папки запуска.
 DB_PATH = Path(__file__).resolve().parent / "test.db"
-DATABASE_URL = f"sqlite+aiosqlite:///{DB_PATH.as_posix()}"
+load_dotenv(DB_PATH.with_name('.env'))
+DATABASE_URL = getenv('DATABASE_URL') or f"sqlite+aiosqlite:///{DB_PATH.as_posix()}"
 
 
 class Base(DeclarativeBase):
