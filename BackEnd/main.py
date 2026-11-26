@@ -12,7 +12,8 @@ from users import auth_backend, current_active_user, fastapi_users, get_access_s
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await create_db_and_tables()
+    if engine.dialect.name == 'sqlite':
+        await create_db_and_tables()
     try:
         yield
     finally:

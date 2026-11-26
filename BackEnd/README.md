@@ -2,6 +2,8 @@
 
 ## PostgreSQL и Docker Compose
 
+Конфигурация Alembic и ревизии находятся в database/. Compose использует docker/backend.Dockerfile.
+
 Запускайте команды из корня репозитория. Если `BackEnd/.env` уже настроен, используйте его. Для первого запуска в PowerShell:
 
 ```powershell
@@ -24,7 +26,32 @@ Smoke-тест создаёт два тестовых аккаунта в лок
 
 PostgreSQL доступен API по имени `db` внутри сети Compose. Порт БД доступен внутри этой сети. Данные хранятся в томе `postgres_data` и сохраняются после `docker compose down`. Учётные данные PostgreSQL в `compose.yaml` предназначены для локальной разработки.
 
-SQLAlchemy создаёт таблицы при старте. PostgreSQL начинает с пустой базы: аккаунты и страницы из `test.db` потребуется перенести отдельно, если они нужны. Для изменения уже существующих таблиц понадобится миграция. При запуске Python напрямую без `DATABASE_URL` API продолжает работать с `BackEnd/test.db`.
+При запуске контейнер API выполняет `alembic upgrade head` перед запуском Uvicorn. Начальная ревизия `0001` создаёт 10 таблиц приложения в пустой базе. Аккаунты и страницы из SQLite потребуется перенести отдельно, если они нужны. При запуске Python без `DATABASE_URL` приложение продолжает использовать `create_all()` и `BackEnd/test.db`. Для PostgreSQL вне Compose выполните `python -m alembic -c database/alembic.ini upgrade head` до запуска API.
+
+### Подключение Alembic к уже существующей PostgreSQL
+
+Если PostgreSQL уже запускалась в GoCase до добавления Alembic, выполните эту процедуру один раз из корня репозитория. Сначала скопируйте резервную копию на свой компьютер:
+
+```powershell
+docker compose up -d --wait db
+docker compose exec db pg_dump -U gocase -d gocase -Fc -f /tmp/gocase-before-alembic.dump
+$backup = Join-Path $env:TEMP ("gocase-before-alembic-{0}.dump" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+docker compose cp db:/tmp/gocase-before-alembic.dump $backup
+Get-Item $backup
+```
+
+После успешного копирования соберите новый образ и зарегистрируйте ревизию:
+
+```powershell
+docker compose build api
+docker compose run --rm api alembic -x verify_baseline=true stamp 0001
+docker compose up -d --wait
+docker compose exec api alembic current
+docker compose exec api alembic check
+docker compose exec api python smoke_editor.py
+```
+
+Флаг `verify_baseline` сравнивает существующую схему с моделями этой версии. При обнаружении расхождений команда прерывается. Если проверка прошла, `stamp` записывает номер ревизии в `alembic_version` без повторного создания таблиц. Если возникла ошибка, остановитесь на этой команде и разберите её вывод. Для новой пустой базы достаточно обычного `docker compose up --build -d --wait`. Файл резервной копии храните локально. Откат `0001` удаляет таблицы приложения вместе с данными.
 
 
 Серверная часть GoCase — веб-приложения для организации рабочих пространств, страниц, документов и таблиц.
@@ -346,7 +373,7 @@ All checks passed. Two test accounts remain in the local database.
 
 ## Ограничения текущей версии
 
-- Для локальной разработки доступны PostgreSQL через Docker Compose и SQLite при запуске Python. Миграции Alembic пока не настроены.
+- Для локальной разработки доступны PostgreSQL через Docker Compose и SQLite при запуске Python. Схемой PostgreSQL управляет Alembic.
 - Токены не сохраняются между перезагрузками Flutter Web; автоматическое обновление access-токена на клиенте не реализовано.
 - Отзыв access-токенов хранится в памяти процесса и теряется после перезапуска. Refresh-токены при выходе не отзываются.
 - API изменения профиля и пароля есть, но соответствующие формы Flutter пока не интегрированы.
@@ -365,5 +392,5 @@ All checks passed. Two test accounts remain in the local database.
 ## Следующие этапы
 
 - Подключение рабочих пространств, страниц, блоков и таблиц к Flutter через Dio и совместное тестирование.
-- Подготовить начальную миграцию Alembic для текущей схемы PostgreSQL. Контракт API следует сохранить.
+- Добавлять миграции Alembic при изменении схемы PostgreSQL с сохранением контракта API.
 - Дальнейшие функции реализуются по спецификации требований GoCase.

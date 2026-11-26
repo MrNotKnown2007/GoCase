@@ -14,7 +14,9 @@ services:
       retries: 30
 
   api:
-    build: ./BackEnd
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
     env_file: ./BackEnd/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://gocase:gocase_local@db:5432/gocase
