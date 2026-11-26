@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi_users import exceptions
 
 from db import User, create_db_and_tables, engine
+from editor_api import router as editor_router
 from schemas import ChangePasswordRequest, RefreshTokenRequest, UserCreate, UserRead, UserUpdate
 from users import auth_backend, current_active_user, fastapi_users, get_access_strategy, get_refresh_strategy, get_user_manager
 
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Gocase API", lifespan=lifespan)
+app.include_router(editor_router)
 
 # Flutter Web запускаем на порту 3000.
 app.add_middleware(
