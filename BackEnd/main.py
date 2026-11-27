@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, status, APIRouter, Request
+from fastapi.middleware.cors import CORSMiddleware
 from db import create_db_and_tables, User
 from schemas import UserCreate, UserRead, UserUpdate, ChangePasswordRequest
 from users import (
@@ -19,6 +20,16 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(lifespan=lifespan)
+
+# Локальный Flutter Web может работать на случайном порту localhost.
+# Это разрешает браузерный доступ только с локального компьютера.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # --- Стандартные роутеры ---
 app.include_router(fastapi_users.get_auth_router(auth_backend), prefix="/auth/jwt", tags=["auth"])

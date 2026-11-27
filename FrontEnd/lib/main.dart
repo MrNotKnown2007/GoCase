@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'api_client.dart';
+
+final _api = ApiClient();
+
 const _ink = Color(0xFF1D1D1F);
 const _muted = Color(0xFF77777C);
 const _line = Color(0xFFE5E5E7);
@@ -76,26 +80,63 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  final _name = TextEditingController();
   final _login = TextEditingController();
   final _password = TextEditingController();
   String? _error;
   bool _hidePassword = true;
+  bool _registerMode = false;
+  bool _busy = false;
 
   @override
   void dispose() {
+    _name.dispose();
     _login.dispose();
     _password.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    if (_login.text.trim().isEmpty || _password.text.isEmpty) {
-      setState(() => _error = 'Заполните логин и пароль');
+  Future<void> _submit() async {
+    final email = _login.text.trim();
+    if (email.isEmpty ||
+        _password.text.isEmpty ||
+        (_registerMode && _name.text.trim().isEmpty)) {
+      setState(() => _error = 'Заполните все обязательные поля.');
       return;
     }
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => const HomeShell()),
-    );
+    if (_registerMode && _password.text.length < 8) {
+      setState(() => _error = 'Пароль должен содержать не менее 8 символов.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (_registerMode) {
+        await _api.register(
+          email: email,
+          password: _password.text,
+          fullName: _name.text,
+        );
+        if (!mounted) return;
+        setState(() {
+          _registerMode = false;
+          _password.clear();
+          _error = 'Аккаунт создан. Теперь войдите с этими данными.';
+        });
+        return;
+      }
+      final profile = await _api.login(email: email, password: _password.text);
+      if (!mounted) return;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => HomeShell(profile: profile)),
+      );
+    } catch (error) {
+      if (mounted) setState(() => _error = apiErrorMessage(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -207,8 +248,10 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 50),
                           ],
-                          const Text(
-                            'С возвращением',
+                          Text(
+                            _registerMode
+                                ? 'Создайте аккаунт'
+                                : 'С возвращением',
                             style: TextStyle(
                               fontSize: 28,
                               fontWeight: FontWeight.w700,
@@ -217,19 +260,34 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                           ),
                           const SizedBox(height: 8),
-                          const Text(
-                            'Войдите, чтобы продолжить работу',
+                          Text(
+                            _registerMode
+                                ? 'Зарегистрируйтесь, чтобы начать работу'
+                                : 'Войдите, чтобы продолжить работу',
                             style: TextStyle(color: _muted, fontSize: 14),
                           ),
                           const SizedBox(height: 34),
-                          const _FieldLabel('Логин'),
+                          if (_registerMode) ...[
+                            const _FieldLabel('Имя'),
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: _name,
+                              textInputAction: TextInputAction.next,
+                              decoration: const InputDecoration(
+                                hintText: 'Как к вам обращаться',
+                                prefixIcon: Icon(Icons.person_outline_rounded),
+                              ),
+                            ),
+                            const SizedBox(height: 19),
+                          ],
+                          const _FieldLabel('Электронная почта'),
                           const SizedBox(height: 8),
                           TextField(
                             controller: _login,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
-                              hintText: 'Введите логин',
-                              prefixIcon: Icon(Icons.person_outline_rounded),
+                              hintText: 'name@example.com',
+                              prefixIcon: Icon(Icons.email_outlined),
                             ),
                           ),
                           const SizedBox(height: 19),
@@ -264,14 +322,14 @@ class _LoginPageState extends State<LoginPage> {
                             Text(
                               _error!,
                               style: const TextStyle(
-                                color: const Color(0xFF555555),
+                                color: Color(0xFF555555),
                                 fontSize: 13,
                               ),
                             ),
                           ],
                           const SizedBox(height: 25),
                           FilledButton(
-                            onPressed: _submit,
+                            onPressed: _busy ? null : _submit,
                             style: FilledButton.styleFrom(
                               minimumSize: const Size.fromHeight(50),
                               backgroundColor: _accent,
@@ -279,16 +337,31 @@ class _LoginPageState extends State<LoginPage> {
                                 borderRadius: BorderRadius.circular(11),
                               ),
                             ),
-                            child: const Text(
-                              'Войти',
-                              style: TextStyle(fontWeight: FontWeight.w600),
+                            child: Text(
+                              _busy
+                                  ? 'Подождите…'
+                                  : _registerMode
+                                  ? 'Зарегистрироваться'
+                                  : 'Войти',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 24),
-                          const Text(
-                            'Демо-режим: введите любые логин и пароль',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: _muted, fontSize: 12),
+                          const SizedBox(height: 15),
+                          TextButton(
+                            onPressed: _busy
+                                ? null
+                                : () => setState(() {
+                                    _registerMode = !_registerMode;
+                                    _error = null;
+                                  }),
+                            child: Text(
+                              _registerMode
+                                  ? 'Уже есть аккаунт? Войти'
+                                  : 'Нет аккаунта? Зарегистрироваться',
+                              style: const TextStyle(color: _ink),
+                            ),
                           ),
                         ],
                       ),
@@ -305,7 +378,9 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, required this.profile});
+
+  final UserProfile profile;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -653,6 +728,7 @@ class _HomeShellState extends State<HomeShell> {
         selectedTab: _settingsTab,
         onSelectTab: (tab) => setState(() => _settingsTab = tab),
         workspaces: _workspaces,
+        profile: widget.profile,
       );
     }
     if (_openDocument != null) {
@@ -717,6 +793,11 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _logout() {
+    _api.logout().then<void>((_) => _showLogin(), onError: (_) => _showLogin());
+  }
+
+  void _showLogin() {
+    if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const LoginPage()),
       (_) => false,
@@ -1822,11 +1903,13 @@ class _SettingsPage extends StatelessWidget {
     required this.selectedTab,
     required this.onSelectTab,
     required this.workspaces,
+    required this.profile,
   });
 
   final String selectedTab;
   final ValueChanged<String> onSelectTab;
   final List<_Workspace> workspaces;
+  final UserProfile profile;
 
   static const _tabs = [
     ('Профиль', Icons.person_outline_rounded),
@@ -1888,12 +1971,14 @@ class _SettingsPage extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 26),
-                    Expanded(child: _settingsContent(context, workspaces)),
+                    Expanded(
+                      child: _settingsContent(context, workspaces, profile),
+                    ),
                   ],
                 ),
               if (mobile) ...[
                 const SizedBox(height: 16),
-                _settingsContent(context, workspaces),
+                _settingsContent(context, workspaces, profile),
               ],
             ],
           ),
@@ -1902,7 +1987,11 @@ class _SettingsPage extends StatelessWidget {
     );
   }
 
-  Widget _settingsContent(BuildContext context, List<_Workspace> spaces) {
+  Widget _settingsContent(
+    BuildContext context,
+    List<_Workspace> spaces,
+    UserProfile profile,
+  ) {
     switch (selectedTab) {
       case 'Безопасность':
         return _SettingsCard(
@@ -2021,24 +2110,33 @@ class _SettingsPage extends StatelessWidget {
           ),
         );
       default:
-        return _profileSettings(context);
+        return _profileSettings(profile);
     }
   }
 
-  Widget _profileSettings(BuildContext context) {
+  Widget _profileSettings(UserProfile profile) {
+    final displayName = profile.fullName?.trim().isNotEmpty == true
+        ? profile.fullName!.trim()
+        : profile.email.split('@').first;
+    final initials = displayName
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part.substring(0, 1).toUpperCase())
+        .join();
     return _SettingsCard(
       title: 'Личные данные',
       subtitle: 'Информация, которая отображается в вашем аккаунте.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Center(
+          Center(
             child: Column(
               children: [
-                _Avatar(initials: 'АК', size: 66),
+                _Avatar(initials: initials.isEmpty ? 'G' : initials, size: 66),
                 SizedBox(height: 9),
                 Text(
-                  'Изменить фото',
+                  displayName,
                   style: TextStyle(
                     color: _accent,
                     fontSize: 11,
@@ -2051,26 +2149,15 @@ class _SettingsPage extends StatelessWidget {
           const SizedBox(height: 23),
           const _FieldLabel('Имя'),
           const SizedBox(height: 7),
-          const TextField(decoration: InputDecoration(hintText: 'Алексей К.')),
+          _ProfileValue(value: profile.fullName ?? 'Не указано'),
           const SizedBox(height: 15),
           const _FieldLabel('Электронная почта'),
           const SizedBox(height: 7),
-          const TextField(
-            decoration: InputDecoration(hintText: 'alexey@example.com'),
-          ),
-          const SizedBox(height: 15),
-          const _FieldLabel('О себе'),
-          const SizedBox(height: 7),
-          const TextField(
-            minLines: 3,
-            maxLines: 3,
-            decoration: InputDecoration(hintText: 'Пара слов о себе'),
-          ),
-          const SizedBox(height: 18),
-          FilledButton(
-            onPressed: () => _showDemoNotice(context),
-            style: FilledButton.styleFrom(backgroundColor: _accent),
-            child: const Text('Сохранить изменения'),
+          _ProfileValue(value: profile.email),
+          const SizedBox(height: 10),
+          const Text(
+            'Данные загружены из аккаунта на сервере.',
+            style: TextStyle(color: _muted, fontSize: 12),
           ),
         ],
       ),
@@ -2673,6 +2760,24 @@ class _SectionHeading extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ProfileValue extends StatelessWidget {
+  const _ProfileValue({required this.value});
+
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF4F4F4),
+      border: Border.all(color: _line),
+      borderRadius: BorderRadius.circular(11),
+    ),
+    child: Text(value, style: const TextStyle(color: _ink, fontSize: 13)),
+  );
 }
 
 class _FieldLabel extends StatelessWidget {
