@@ -1,8 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:dio/dio.dart';
 
-import 'api_client.dart';
-
-final _api = ApiClient();
+import 'services/api_service.dart';
 
 const _ink = Color(0xFF1D1D1F);
 const _muted = Color(0xFF77777C);
@@ -80,62 +79,101 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  final _name = TextEditingController();
   final _login = TextEditingController();
   final _password = TextEditingController();
-  String? _error;
-  bool _hidePassword = true;
+  final _fullName = TextEditingController();
+
   bool _registerMode = false;
-  bool _busy = false;
+  bool _loading = false;
+  bool _hidePassword = true;
+
+  String? _error;
 
   @override
   void dispose() {
-    _name.dispose();
     _login.dispose();
     _password.dispose();
+    _fullName.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_loading) return;
     final email = _login.text.trim();
-    if (email.isEmpty ||
-        _password.text.isEmpty ||
-        (_registerMode && _name.text.trim().isEmpty)) {
-      setState(() => _error = 'Заполните все обязательные поля.');
+    final password = _password.text;
+    if (email.isEmpty || password.isEmpty) {
+      setState(() => _error = 'Заполните email и пароль');
       return;
     }
-    if (_registerMode && _password.text.length < 8) {
-      setState(() => _error = 'Пароль должен содержать не менее 8 символов.');
+    if (_registerMode && password.length < 8) {
+      setState(() => _error = 'Пароль должен содержать не менее 8 символов');
       return;
     }
+    final api = ApiService.instance;
     setState(() {
-      _busy = true;
+      _loading = true;
       _error = null;
     });
     try {
       if (_registerMode) {
-        await _api.register(
+        final name = _fullName.text.trim();
+        await api.register(
           email: email,
-          password: _password.text,
-          fullName: _name.text,
+          password: password,
+          fullName: name.isEmpty ? null : name,
         );
         if (!mounted) return;
-        setState(() {
-          _registerMode = false;
-          _password.clear();
-          _error = 'Аккаунт создан. Теперь войдите с этими данными.';
-        });
-        return;
+        // Если автоматический вход не удастся, можно повторить только вход.
+        setState(() => _registerMode = false);
       }
-      final profile = await _api.login(email: email, password: _password.text);
+      final profile = await api.login(email, password);
+
       if (!mounted) return;
+
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(builder: (_) => HomeShell(profile: profile)),
       );
-    } catch (error) {
-      if (mounted) setState(() => _error = apiErrorMessage(error));
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final data = e.response?.data;
+      final detail = data is Map ? data['detail'] : null;
+      String message;
+      if (detail == 'REGISTER_USER_ALREADY_EXISTS') {
+        message = 'Пользователь с таким email уже существует';
+      } else if (detail == 'LOGIN_BAD_CREDENTIALS' ||
+          detail == 'LOGIN_USER_NOT_VERIFIED') {
+        message = 'Не удалось войти: проверьте email, пароль и статус аккаунта';
+      } else if (e.response?.statusCode == 422) {
+        message = 'Проверьте формат email и заполнение полей';
+      } else if (e.response == null) {
+        message =
+            'Не удалось связаться с сервером. Проверьте, запущен ли backend';
+      } else {
+        message = 'Ошибка сервера (${e.response?.statusCode})';
+      }
+      setState(() => _error = message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Не удалось обработать ответ сервера');
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _checkConnection() async {
+    try {
+      await ApiService.instance.healthCheck();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Backend доступен')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Backend недоступен. Проверьте сервер и CORS'),
+        ),
+      );
     }
   }
 
@@ -250,9 +288,9 @@ class _LoginPageState extends State<LoginPage> {
                           ],
                           Text(
                             _registerMode
-                                ? 'Создайте аккаунт'
+                                ? 'Создать аккаунт'
                                 : 'С возвращением',
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 28,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -.7,
@@ -262,28 +300,30 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 8),
                           Text(
                             _registerMode
-                                ? 'Зарегистрируйтесь, чтобы начать работу'
+                                ? 'Зарегистрируйтесь в Gocase'
                                 : 'Войдите, чтобы продолжить работу',
-                            style: TextStyle(color: _muted, fontSize: 14),
+                            style: const TextStyle(color: _muted, fontSize: 14),
                           ),
                           const SizedBox(height: 34),
                           if (_registerMode) ...[
-                            const _FieldLabel('Имя'),
+                            const _FieldLabel('Имя (необязательно)'),
                             const SizedBox(height: 8),
                             TextField(
-                              controller: _name,
+                              controller: _fullName,
+                              enabled: !_loading,
                               textInputAction: TextInputAction.next,
                               decoration: const InputDecoration(
-                                hintText: 'Как к вам обращаться',
-                                prefixIcon: Icon(Icons.person_outline_rounded),
+                                hintText: 'Ваше имя',
                               ),
                             ),
                             const SizedBox(height: 19),
                           ],
-                          const _FieldLabel('Электронная почта'),
+                          const _FieldLabel('Email'),
                           const SizedBox(height: 8),
                           TextField(
                             controller: _login,
+                            enabled: !_loading,
+                            keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
                               hintText: 'name@example.com',
@@ -295,6 +335,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 8),
                           TextField(
                             controller: _password,
+                            enabled: !_loading,
                             obscureText: _hidePassword,
                             onSubmitted: (_) => _submit(),
                             decoration: InputDecoration(
@@ -329,7 +370,7 @@ class _LoginPageState extends State<LoginPage> {
                           ],
                           const SizedBox(height: 25),
                           FilledButton(
-                            onPressed: _busy ? null : _submit,
+                            onPressed: _loading ? null : _submit,
                             style: FilledButton.styleFrom(
                               minimumSize: const Size.fromHeight(50),
                               backgroundColor: _accent,
@@ -337,20 +378,26 @@ class _LoginPageState extends State<LoginPage> {
                                 borderRadius: BorderRadius.circular(11),
                               ),
                             ),
-                            child: Text(
-                              _busy
-                                  ? 'Подождите…'
-                                  : _registerMode
-                                  ? 'Зарегистрироваться'
-                                  : 'Войти',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                            child: _loading
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Text(
+                                    _registerMode
+                                        ? 'Зарегистрироваться'
+                                        : 'Войти',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                           ),
-                          const SizedBox(height: 15),
+                          const SizedBox(height: 24),
                           TextButton(
-                            onPressed: _busy
+                            onPressed: _loading
                                 ? null
                                 : () => setState(() {
                                     _registerMode = !_registerMode;
@@ -360,7 +407,12 @@ class _LoginPageState extends State<LoginPage> {
                               _registerMode
                                   ? 'Уже есть аккаунт? Войти'
                                   : 'Нет аккаунта? Зарегистрироваться',
-                              style: const TextStyle(color: _ink),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loading ? null : _checkConnection,
+                            child: const Text(
+                              'Проверить соединение с сервером',
                             ),
                           ),
                         ],
@@ -792,12 +844,22 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  void _logout() {
-    _api.logout().then<void>((_) => _showLogin(), onError: (_) => _showLogin());
-  }
+  bool _loggingOut = false;
 
-  void _showLogin() {
+  Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
+    final confirmed = await ApiService.instance.logout();
     if (!mounted) return;
+    if (!confirmed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Локальный выход выполнен, серверный отзыв не подтверждён',
+          ),
+        ),
+      );
+    }
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const LoginPage()),
       (_) => false,
@@ -1010,24 +1072,36 @@ class _Sidebar extends StatelessWidget {
                     ),
                     child: Row(
                       children: [
-                        const _Avatar(initials: 'АК', size: 34),
+                        _Avatar(
+                          initials:
+                              ApiService.instance.currentUser?.initials ?? '?',
+                          size: 34,
+                        ),
                         const SizedBox(width: 10),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Алексей К.',
-                                style: TextStyle(
+                                ApiService.instance.currentUser?.displayName ??
+                                    'Пользователь',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
                                   color: _ink,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(height: 3),
+                              const SizedBox(height: 3),
                               Text(
-                                'Личный аккаунт',
-                                style: TextStyle(color: _muted, fontSize: 10.5),
+                                ApiService.instance.currentUser?.email ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 10.5,
+                                ),
                               ),
                             ],
                           ),
@@ -1184,7 +1258,10 @@ class _TopBar extends StatelessWidget {
             ),
           const SizedBox(width: 10),
           if (!compact)
-            const _Avatar(initials: 'АК', size: 34)
+            _Avatar(
+              initials: ApiService.instance.currentUser?.initials ?? '?',
+              size: 34,
+            )
           else
             const Icon(
               Icons.notifications_none_rounded,
@@ -1228,30 +1305,30 @@ class _HomeOverview extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Понедельник, 17 ноября',
+                        const Text(
+                          'Главная',
                           style: TextStyle(
                             color: _muted,
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
-                        SizedBox(height: 9),
+                        const SizedBox(height: 9),
                         Text(
-                          'Доброе утро, Алексей 👋',
-                          style: TextStyle(
+                          'Привет, ${ApiService.instance.currentUser?.displayName ?? 'пользователь'} 👋',
+                          style: const TextStyle(
                             color: _ink,
                             fontSize: 29,
                             fontWeight: FontWeight.w700,
                             letterSpacing: -.9,
                           ),
                         ),
-                        SizedBox(height: 7),
-                        Text(
+                        const SizedBox(height: 7),
+                        const Text(
                           'Продолжим с того места, где остановились?',
                           style: TextStyle(color: _muted, fontSize: 14),
                         ),

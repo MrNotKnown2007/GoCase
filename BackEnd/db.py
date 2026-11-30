@@ -1,38 +1,75 @@
+
+from os import getenv
+from pathlib import Path
 from typing import AsyncGenerator
+
+from dotenv import load_dotenv
 from fastapi import Depends
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
-from sqlalchemy import inspect
+from sqlalchemy import event, inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-DATABASE_URL = "sqlite+aiosqlite:///./test.db"
+
+# Настройки подключения к базе данных
+DB_PATH = Path(__file__).resolve().parent / "test.db"
+load_dotenv(DB_PATH.with_name(".env"))
+
+DATABASE_URL = getenv("DATABASE_URL") or (
+    f"sqlite+aiosqlite:///{DB_PATH.as_posix()}"
+)
+
 
 class Base(DeclarativeBase):
     pass
 
+
 class User(SQLAlchemyBaseUserTableUUID, Base):
-    # Добавляем кастомное поле
     full_name: Mapped[str | None] = mapped_column(nullable=True)
 
+
 engine = create_async_engine(DATABASE_URL)
-async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
+
+
+# Включение внешних ключей для SQLite
+if engine.dialect.name == "sqlite":
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enable_sqlite_foreign_keys(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+async_session_maker = async_sessionmaker(
+    engine,
+    expire_on_commit=False
+)
+
 
 async def create_db_and_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
         user_columns = await conn.run_sync(
             lambda sync_conn: {
-                column["name"] for column in inspect(sync_conn).get_columns("user")
+                column["name"]
+                for column in inspect(sync_conn).get_columns("user")
             }
         )
+
         if "full_name" not in user_columns:
             await conn.exec_driver_sql(
-                "ALTER TABLE user ADD COLUMN full_name VARCHAR"
+                'ALTER TABLE "user" ADD COLUMN full_name VARCHAR'
             )
+
 
 async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
     async with async_session_maker() as session:
         yield session
 
-async def get_user_db(session: AsyncSession = Depends(get_async_session)):
+
+async def get_user_db(
+    session: AsyncSession = Depends(get_async_session)
+):
     yield SQLAlchemyUserDatabase(session, User)
