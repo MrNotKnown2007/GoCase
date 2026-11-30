@@ -23,3 +23,15 @@ build/
 # IDE
 .idea/
 .vscode/
+
+# Local databases and backups
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite3
+
+# Environment variables
+.env
+.env.*
+!.env.example
