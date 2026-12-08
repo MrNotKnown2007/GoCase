@@ -39,7 +39,7 @@ async def access(db, workspace_id, user, level='reader'):
     if w.owner_id == user.id:
         return w, 'owner'
     m = await db.get(Membership, (workspace_id, user.id))
-    if m is None or not m.accepted:
+    if m is None or not m.accepted or m.role not in ('editor', 'reader'):
         fail(404, 'Resource not found')
     if level == 'owner' or (level == 'editor' and m.role != 'editor'):
         fail(403, 'Insufficient permissions')
@@ -94,7 +94,7 @@ async def create_workspace(body: WorkspaceCreate, db: Session, user: Actor):
 
 @router.get('/workspaces')
 async def list_workspaces(db: Session, user: Actor):
-    memberships = (await db.scalars(select(Membership).where(Membership.user_id == user.id, Membership.accepted.is_(True)))).all()
+    memberships = (await db.scalars(select(Membership).where(Membership.user_id == user.id, Membership.accepted.is_(True), Membership.role.in_(['editor', 'reader'])))).all()
     roles = {m.workspace_id: m.role for m in memberships}
     stmt = select(Workspace).where(or_(Workspace.owner_id == user.id, Workspace.id.in_(list(roles)))).order_by(Workspace.created_at, Workspace.id)
     return [{**data(w), 'role': 'owner' if w.owner_id == user.id else roles[w.id]} for w in (await db.scalars(stmt)).all()]
@@ -255,7 +255,7 @@ async def delete_favorite(page_id: UUID, db: Session, user: Actor):
 
 @router.get('/favorites')
 async def list_favorites(db: Session, user: Actor):
-    member_ids = select(Membership.workspace_id).where(Membership.user_id == user.id, Membership.accepted.is_(True))
+    member_ids = select(Membership.workspace_id).where(Membership.user_id == user.id, Membership.accepted.is_(True), Membership.role.in_(['editor', 'reader']))
     stmt = select(Page).join(Favorite, Favorite.page_id == Page.id).join(Workspace, Workspace.id == Page.workspace_id).where(Favorite.user_id == user.id, or_(Workspace.owner_id == user.id, Workspace.id.in_(member_ids)))
     return [{k: v for k, v in data(p).items() if k != 'content'} for p in (await db.scalars(stmt)).all()]
 
