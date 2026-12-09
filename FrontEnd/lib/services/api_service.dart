@@ -37,8 +37,12 @@ class ApiService {
     receiveTimeout: const Duration(seconds: 10),
   ));
 
-  // MVP: access-токен и профиль живут только в памяти приложения.
+  // Tokens stay in memory; no browser storage. One refresh at a time.
   String? _accessToken;
+  String? _refreshToken;
+  Future<void>? _refreshInFlight;
+  int _sessionVersion = 0;
+  bool _loggingOut = false;
   UserProfile? currentUser;
 
   Future<void> healthCheck() async {
@@ -58,53 +62,173 @@ class ApiService {
   }
 
   Future<UserProfile> login(String email, String password) async {
+    if (_loggingOut) throw StateError('Logout in progress');
+    if (_accessToken != null || _refreshToken != null) await logout();
     clearSession();
+    final version = _sessionVersion;
     final response = await _dio.post<Map<String, dynamic>>(
       '/auth/jwt/login',
       data: {'username': email, 'password': password},
       options: Options(contentType: Headers.formUrlEncodedContentType),
     );
     final token = response.data!['access_token'] as String;
-    final profile = await _fetchProfile(token);
-    _accessToken = token;
-    currentUser = profile;
-    return profile;
+    final refresh = response.data!['refresh_token'] as String;
+    try {
+      final profileResponse = await _dio.get<Map<String, dynamic>>(
+        '/users/me',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      final profile = UserProfile.fromJson(profileResponse.data!);
+      if (version != _sessionVersion || _loggingOut) {
+        throw StateError('Session changed');
+      }
+      _accessToken = token;
+      _refreshToken = refresh;
+      currentUser = profile;
+      return profile;
+    } catch (_) {
+      // A login that could not fetch the profile must not leave a usable session.
+      try {
+        await _dio.post('/auth/jwt/revoke', data: {'refresh_token': refresh});
+      } catch (_) {
+        // Network errors cannot confirm server-side revocation.
+      }
+      rethrow;
+    }
   }
 
-  Future<UserProfile> _fetchProfile(String token) async {
-    final response = await _dio.get<Map<String, dynamic>>(
-      '/users/me',
-      options: Options(headers: {'Authorization': 'Bearer $token'}),
+  Future<void> _rotateRefresh(int version) async {
+    final running = _refreshInFlight;
+    if (running != null) return running;
+    final token = _refreshToken;
+    if (token == null || version != _sessionVersion) {
+      throw StateError('No active session');
+    }
+    final future = _performRefresh(token, version);
+    _refreshInFlight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_refreshInFlight, future)) _refreshInFlight = null;
+    }
+  }
+
+  Future<void> _performRefresh(String token, int version) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/auth/jwt/refresh', data: {'refresh_token': token},
+      );
+      if (version != _sessionVersion) throw StateError('Session changed');
+      _accessToken = response.data!['access_token'] as String;
+      _refreshToken = response.data!['refresh_token'] as String;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401 && version == _sessionVersion) {
+        clearSession();
+      }
+      rethrow;
+    }
+  }
+
+  // Use for protected API routes. A 401 triggers at most one retry.
+  // 403/404/422 and network errors are returned without retry.
+  Future<Response<T>> authorizedRequest<T>(
+    String path, {
+    required String method,
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    final version = _sessionVersion;
+    final token = _accessToken;
+    if (token == null || _loggingOut) throw StateError('No active session');
+    Future<Response<T>> send(String access) => _dio.request<T>(
+      path,
+      data: data,
+      queryParameters: queryParameters,
+      options: Options(method: method, headers: {'Authorization': 'Bearer $access'}),
     );
-    return UserProfile.fromJson(response.data!);
+    try {
+      final result = await send(token);
+      if (version != _sessionVersion || _loggingOut) {
+        throw StateError('Session changed');
+      }
+      return result;
+    } on DioException catch (e) {
+      if (e.response?.statusCode != 401 || version != _sessionVersion || _loggingOut) {
+        rethrow;
+      }
+      if (_accessToken == token) await _rotateRefresh(version);
+      final newToken = _accessToken;
+      if (version != _sessionVersion || newToken == null || _loggingOut) {
+        throw StateError('No active session');
+      }
+      try {
+        final result = await send(newToken);
+        if (version != _sessionVersion || _loggingOut) {
+          throw StateError('Session changed');
+        }
+        return result;
+      } on DioException catch (retryError) {
+        if (retryError.response?.statusCode == 401 && version == _sessionVersion) {
+          clearSession();
+        }
+        rethrow;
+      }
+    }
   }
 
   Future<UserProfile> getMe() async {
-    final token = _accessToken;
-    if (token == null) throw StateError('No active session');
-    final profile = await _fetchProfile(token);
+    final version = _sessionVersion;
+    final response = await authorizedRequest<Map<String, dynamic>>(
+      '/users/me', method: 'GET',
+    );
+    if (version != _sessionVersion || _loggingOut) throw StateError('Session changed');
+    final profile = UserProfile.fromJson(response.data!);
     currentUser = profile;
     return profile;
   }
 
-  // false означает, что серверный отзыв не подтверждён.
-  // Локально пользователь выходит в любом случае.
+  // false: local logout succeeded, server revocation could not be confirmed.
   Future<bool> logout() async {
-    final token = _accessToken;
-    clearSession();
-    if (token == null) return true;
+    if (_loggingOut) return false;
+    _loggingOut = true;
     try {
-      await _dio.post('/auth/jwt/logout',
-        options: Options(headers: {'Authorization': 'Bearer $token'}),
-      );
-      return true;
-    } on DioException catch (e) {
-      return e.response?.statusCode == 401;
+      // Let an existing rotation finish so we revoke the newest refresh token.
+      final pending = _refreshInFlight;
+      if (pending != null) {
+        try { await pending; } catch (_) { /* Continue with local logout. */ }
+      }
+      final token = _accessToken;
+      final refresh = _refreshToken;
+      clearSession();
+      if (token == null && refresh == null) return true;
+      if (token != null) {
+        try {
+          await _dio.post('/auth/jwt/logout',
+            options: Options(headers: {'Authorization': 'Bearer $token'}),
+          );
+          return true;
+        } on DioException catch (e) {
+          if (e.response?.statusCode != 401) return false;
+        }
+      }
+      // Expired access token: revoke the session by its current refresh token.
+      if (refresh == null) return false;
+      try {
+        await _dio.post('/auth/jwt/revoke', data: {'refresh_token': refresh});
+        return true;
+      } on DioException {
+        return false;
+      }
+    } finally {
+      _loggingOut = false;
     }
   }
 
   void clearSession() {
+    _sessionVersion++;
     _accessToken = null;
+    _refreshToken = null;
+    _refreshInFlight = null;
     currentUser = null;
   }
 }

@@ -1,14 +1,19 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi_users import exceptions
 
-from db import User, create_db_and_tables, engine
+from db import User, create_db_and_tables, engine, get_async_session
 from editor_api import router as editor_router
 
 from schemas import (
+    BearerResponseWithRefresh,
     ChangePasswordRequest,
     RefreshTokenRequest,
     UserCreate,
@@ -20,8 +25,8 @@ from users import (
     auth_backend,
     current_active_user,
     fastapi_users,
-    get_access_strategy,
-    get_refresh_strategy,
+    rotate_refresh,
+    revoke_refresh,
     get_user_manager,
 )
 
@@ -43,6 +48,20 @@ app = FastAPI(
     title="Gocase API",
     lifespan=lifespan
 )
+
+
+# Do not echo passwords, tokens or non-finite JSON numbers in validation errors.
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(request: Request, exc: IntegrityError):
+    # The request-scoped session is closed/rolled back by get_async_session.
+    # Do not expose SQL statements or database parameters to the client.
+    return JSONResponse(status_code=409, content={"detail": "Resource conflicts with existing data"})
 
 
 # Подключение API редактора
@@ -101,28 +120,18 @@ app.include_router(
 
 
 # Обновление access-токена
-@app.post("/auth/jwt/refresh", tags=["auth"])
-async def refresh_token(
-    data: RefreshTokenRequest,
-    user_manager=Depends(get_user_manager)
-):
-    user = await get_refresh_strategy().read_token(
-        data.refresh_token,
-        user_manager
-    )
+@app.post("/auth/jwt/refresh", tags=["auth"], response_model=BearerResponseWithRefresh)
+async def refresh_token(data: RefreshTokenRequest, response: Response, db: AsyncSession = Depends(get_async_session)):
+    pair = await rotate_refresh(db, data.refresh_token)
+    response.headers["Cache-Control"] = "no-store"
+    return pair
 
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid refresh token"
-        )
 
-    access_token = await get_access_strategy().write_token(user)
-
-    return {
-        "access_token": access_token,
-        "token_type": "bearer"
-    }
+# Allows logout even when the access token has expired.
+@app.post("/auth/jwt/revoke", tags=["auth"], status_code=204)
+async def revoke_session(data: RefreshTokenRequest, db: AsyncSession = Depends(get_async_session)):
+    await revoke_refresh(db, data.refresh_token)
+    return Response(status_code=204)
 
 
 # Изменение пароля

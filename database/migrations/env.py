@@ -3,7 +3,7 @@ import asyncio
 from alembic import context
 from alembic.autogenerate import compare_metadata
 from alembic.util import CommandError
-from sqlalchemy import pool
+from sqlalchemy import MetaData, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import editor_models
@@ -27,7 +27,13 @@ def run_migrations(connection):
             migration_context = context.get_context()
             if migration_context.get_current_heads():
                 raise CommandError("This database is already versioned. Use alembic upgrade head.")
-            differences = compare_metadata(migration_context, Base.metadata)
+            # The unversioned schema must match revision 0001, not the latest
+            # ORM metadata (which now also contains auth_sessions from 0002).
+            baseline = MetaData()
+            for table in Base.metadata.sorted_tables:
+                if table.name != "auth_sessions":
+                    table.to_metadata(baseline)
+            differences = compare_metadata(migration_context, baseline)
             if differences:
                 raise CommandError(f"Existing schema differs from the baseline: {differences!r}")
         context.run_migrations()
