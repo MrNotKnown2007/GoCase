@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
@@ -22,6 +22,9 @@ class Workspace(Base):
 
 class Membership(Base):
     __tablename__ = 'workspace_memberships'
+    __table_args__ = (
+        CheckConstraint("role IN ('editor', 'reader')", name="ck_workspace_memberships_role"),
+    )
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey('workspaces.id', ondelete='CASCADE'), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
     role: Mapped[str] = mapped_column(String(20))
@@ -30,6 +33,9 @@ class Membership(Base):
 
 class Page(Base):
     __tablename__ = 'pages'
+    __table_args__ = (
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_pages_not_self_parent"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey('workspaces.id', ondelete='CASCADE'), index=True)
     parent_id: Mapped[UUID | None] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'), index=True)
@@ -47,6 +53,10 @@ class Favorite(Base):
 
 class Block(Base):
     __tablename__ = 'page_blocks'
+    __table_args__ = (
+        CheckConstraint("type IN ('text', 'heading', 'list', 'subpage', 'quote', 'divider', 'link', 'image', 'video', 'audio', 'code', 'file', 'bookmark', 'table')", name="ck_page_blocks_type"),
+        CheckConstraint("position >= 0", name="ck_page_blocks_position"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     page_id: Mapped[UUID] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'), index=True)
     type: Mapped[str] = mapped_column(String(30))
@@ -63,6 +73,10 @@ class PageTable(Base):
 
 class TableColumn(Base):
     __tablename__ = 'table_columns'
+    __table_args__ = (
+        CheckConstraint("type IN ('text', 'number', 'date', 'select')", name="ck_table_columns_type"),
+        CheckConstraint("position >= 0", name="ck_table_columns_position"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     table_id: Mapped[UUID] = mapped_column(ForeignKey('page_tables.id', ondelete='CASCADE'), index=True)
     name: Mapped[str] = mapped_column(String(200))
@@ -73,6 +87,9 @@ class TableColumn(Base):
 
 class TableRow(Base):
     __tablename__ = 'table_rows'
+    __table_args__ = (
+        CheckConstraint("position >= 0", name="ck_table_rows_position"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     table_id: Mapped[UUID] = mapped_column(ForeignKey('page_tables.id', ondelete='CASCADE'), index=True)
     position: Mapped[int] = mapped_column(Integer)
