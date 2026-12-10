@@ -311,6 +311,25 @@ class _PageEditorPageState extends State<PageEditorPage> {
     }
   }
 
+  Future<void> _moveBlockToColumn(BlockRecord block, int column) async {
+    final updated = {...block.content, 'column': column};
+    setState(() {
+      _blocks = _blocks
+          .map((item) => item.id == block.id ? item.copyWith(content: updated) : item)
+          .toList();
+      _saveMessage = 'Сохранение расположения…';
+    });
+    try {
+      await _api.updateBlock(block.id, updated);
+      if (mounted) setState(() => _saveMessage = 'Сохранено');
+    } on DioException catch (error) {
+      if (mounted) {
+        await _loadBlocks();
+        _notice(_errorMessage(error));
+      }
+    }
+  }
+
   Future<void> _deletePage() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -423,7 +442,7 @@ class _PageEditorPageState extends State<PageEditorPage> {
                             ),
                             const SizedBox(width: 10),
                             const Text(
-                              'Перетаскивайте блоки за значок ⋮⋮',
+                              'Перетаскивайте блоки между колонками за ⋮⋮',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Color(0xFF88888C),
@@ -435,25 +454,13 @@ class _PageEditorPageState extends State<PageEditorPage> {
                         Expanded(
                           child: _blocks.isEmpty
                               ? _EmptyPage(onAdd: _chooseBlock)
-                              : ReorderableListView.builder(
-                                  buildDefaultDragHandles: false,
-                                  itemCount: _blocks.length,
-                                  onReorder: _reorder,
-                                  itemBuilder: (context, index) {
-                                    final block = _blocks[index];
-                                    return _BlockRow(
-                                      key: ValueKey(block.id),
-                                      block: block,
-                                      index: index,
-                                      onSave: (content) =>
-                                          _saveBlock(block, content),
-                                      onDelete: () => _deleteBlock(block),
-                                      onDuplicate: block.type == 'table'
-                                          ? null
-                                          : () => _duplicateBlock(block),
-                                      onTableChanged: _loadBlocks,
-                                    );
-                                  },
+                              : _NotionColumns(
+                                  blocks: _blocks,
+                                  onMove: _moveBlockToColumn,
+                                  onSave: _saveBlock,
+                                  onDelete: _deleteBlock,
+                                  onDuplicate: _duplicateBlock,
+                                  onTableChanged: _loadBlocks,
                                 ),
                         ),
                         if (_savingTitle)
@@ -465,6 +472,128 @@ class _PageEditorPageState extends State<PageEditorPage> {
               ),
       ),
     ],
+  );
+}
+
+class _NotionColumns extends StatelessWidget {
+  const _NotionColumns({
+    required this.blocks,
+    required this.onMove,
+    required this.onSave,
+    required this.onDelete,
+    required this.onDuplicate,
+    required this.onTableChanged,
+  });
+
+  final List<BlockRecord> blocks;
+  final Future<void> Function(BlockRecord, int) onMove;
+  final Future<void> Function(BlockRecord, Map<String, dynamic>) onSave;
+  final Future<void> Function(BlockRecord) onDelete;
+  final Future<void> Function(BlockRecord) onDuplicate;
+  final Future<void> Function() onTableChanged;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final count = constraints.maxWidth >= 760 ? 2 : 1;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var column = 0; column < count; column++) ...[
+            if (column > 0) const SizedBox(width: 14),
+            Expanded(child: _column(context, column)),
+          ],
+        ],
+      );
+    },
+  );
+
+  Widget _column(BuildContext context, int column) {
+    final columnBlocks = blocks
+        .where((block) => (block.content['column'] as num?)?.toInt() == column)
+        .toList();
+    return DragTarget<BlockRecord>(
+      onWillAcceptWithDetails: (_) => true,
+      onAcceptWithDetails: (details) => onMove(details.data, column),
+      builder: (context, candidates, _) => AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: candidates.isNotEmpty
+              ? const Color(0xFFEDE9FE)
+              : const Color(0xFFF7F7F8),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: candidates.isNotEmpty
+                ? const Color(0xFF6950B5)
+                : const Color(0xFFE5E5E7),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(5, 2, 5, 8),
+              child: Text(
+                column == 0 ? 'Основная колонка' : 'Колонка справа',
+                style: const TextStyle(fontSize: 11, color: Color(0xFF88888C)),
+              ),
+            ),
+            for (final block in columnBlocks)
+              LongPressDraggable<BlockRecord>(
+                data: block,
+                feedback: Material(
+                  color: Colors.transparent,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 360),
+                    child: Opacity(opacity: .85, child: _BlockPreview(block: block)),
+                  ),
+                ),
+                childWhenDragging: Opacity(
+                  opacity: .25,
+                  child: _BlockRow(
+                    block: block,
+                    index: 0,
+                    onSave: (content) => onSave(block, content),
+                    onDelete: () => onDelete(block),
+                    onDuplicate: block.type == 'table' ? null : () => onDuplicate(block),
+                    onTableChanged: onTableChanged,
+                  ),
+                ),
+                child: _BlockRow(
+                  block: block,
+                  index: 0,
+                  onSave: (content) => onSave(block, content),
+                  onDelete: () => onDelete(block),
+                  onDuplicate: block.type == 'table' ? null : () => onDuplicate(block),
+                  onTableChanged: onTableChanged,
+                ),
+              ),
+            if (columnBlocks.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 22),
+                child: Center(child: Text('Перетащите блок сюда', style: TextStyle(color: Color(0xFF99999D)))),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BlockPreview extends StatelessWidget {
+  const _BlockPreview({required this.block});
+  final BlockRecord block;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), boxShadow: const [BoxShadow(blurRadius: 12, color: Color(0x33000000))]),
+    child: Text(
+      block.content.isEmpty ? block.type : block.content.values.first.toString(),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    ),
   );
 }
 
