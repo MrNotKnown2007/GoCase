@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, JSON, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
@@ -35,10 +35,12 @@ class Page(Base):
     __tablename__ = 'pages'
     __table_args__ = (
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_pages_not_self_parent"),
+        UniqueConstraint("id", "workspace_id", name="uq_pages_id_workspace"),
+        ForeignKeyConstraint(["parent_id", "workspace_id"], ["pages.id", "pages.workspace_id"], name="fk_pages_parent_workspace", ondelete="CASCADE"),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey('workspaces.id', ondelete='CASCADE'), index=True)
-    parent_id: Mapped[UUID | None] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'), index=True)
+    parent_id: Mapped[UUID | None] = mapped_column(Uuid, index=True)
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -76,6 +78,7 @@ class TableColumn(Base):
     __table_args__ = (
         CheckConstraint("type IN ('text', 'number', 'date', 'select')", name="ck_table_columns_type"),
         CheckConstraint("position >= 0", name="ck_table_columns_position"),
+        UniqueConstraint("id", "table_id", name="uq_table_columns_id_table"),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     table_id: Mapped[UUID] = mapped_column(ForeignKey('page_tables.id', ondelete='CASCADE'), index=True)
@@ -89,6 +92,7 @@ class TableRow(Base):
     __tablename__ = 'table_rows'
     __table_args__ = (
         CheckConstraint("position >= 0", name="ck_table_rows_position"),
+        UniqueConstraint("id", "table_id", name="uq_table_rows_id_table"),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     table_id: Mapped[UUID] = mapped_column(ForeignKey('page_tables.id', ondelete='CASCADE'), index=True)
@@ -97,6 +101,11 @@ class TableRow(Base):
 
 class TableCell(Base):
     __tablename__ = 'table_cells'
-    row_id: Mapped[UUID] = mapped_column(ForeignKey('table_rows.id', ondelete='CASCADE'), primary_key=True)
-    column_id: Mapped[UUID] = mapped_column(ForeignKey('table_columns.id', ondelete='CASCADE'), primary_key=True)
+    __table_args__ = (
+        ForeignKeyConstraint(["row_id", "table_id"], ["table_rows.id", "table_rows.table_id"], name="fk_table_cells_row_table", ondelete="CASCADE"),
+        ForeignKeyConstraint(["column_id", "table_id"], ["table_columns.id", "table_columns.table_id"], name="fk_table_cells_column_table", ondelete="CASCADE"),
+    )
+    row_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    column_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    table_id: Mapped[UUID] = mapped_column(Uuid)
     value: Mapped[object] = mapped_column(JSON, nullable=False)
