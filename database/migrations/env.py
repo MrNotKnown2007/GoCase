@@ -3,7 +3,7 @@ import asyncio
 from alembic import context
 from alembic.autogenerate import compare_metadata
 from alembic.util import CommandError
-from sqlalchemy import MetaData, pool
+from sqlalchemy import CheckConstraint, MetaData, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import editor_models
@@ -33,6 +33,12 @@ def run_migrations(connection):
             for table in Base.metadata.sorted_tables:
                 if table.name != "auth_sessions":
                     table.to_metadata(baseline)
+            # Revision 0003 adds named CHECK constraints; exclude those
+            # from the historical 0001 baseline metadata.
+            for table in baseline.tables.values():
+                for constraint in list(table.constraints):
+                    if isinstance(constraint, CheckConstraint):
+                        table.constraints.remove(constraint)
             differences = compare_metadata(migration_context, baseline)
             if differences:
                 raise CommandError(f"Existing schema differs from the baseline: {differences!r}")
