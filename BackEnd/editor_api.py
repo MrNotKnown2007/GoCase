@@ -310,7 +310,7 @@ async def reorder_blocks(page_id: UUID, body: BlockOrder, db: Session, user: Act
 async def table_data(db, t):
     columns = await ordered(db, TableColumn, TableColumn.table_id, t.id)
     rows = await ordered(db, TableRow, TableRow.table_id, t.id)
-    cells = (await db.scalars(select(TableCell).where(TableCell.table_id == t.id))).all()
+    cells = (await db.scalars(select(TableCell).where(TableCell.table_id == t.id, TableCell.row_id.in_([r.id for r in rows]), TableCell.column_id.in_([c.id for c in columns])))).all()
     values = {r.id: {} for r in rows}
     for cell in cells:
         values[cell.row_id][str(cell.column_id)] = cell.value
