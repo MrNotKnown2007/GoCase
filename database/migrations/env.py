@@ -31,7 +31,7 @@ def run_migrations(connection):
             # ORM metadata (which now also contains auth_sessions from 0002).
             baseline = MetaData()
             for table in Base.metadata.sorted_tables:
-                if table.name not in {"auth_sessions", "table_cells"}:
+                if table.name not in {"auth_sessions", "table_cells", "files"}:
                     table.to_metadata(baseline)
             # Revision 0004 replaced the page's original parent FK and added
             # composite keys to pages, rows and columns. Reconstruct the

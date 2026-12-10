@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
@@ -118,3 +118,45 @@ class TableCell(Base):
     column_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     table_id: Mapped[UUID] = mapped_column(Uuid, index=True)
     value: Mapped[object] = mapped_column(JSON, nullable=False)
+
+
+class StoredFile(Base):
+    __tablename__ = "files"
+
+    __table_args__ = (
+        UniqueConstraint("block_id", name="uq_files_block_id"),
+        UniqueConstraint("storage_key", name="uq_files_storage_key"),
+        CheckConstraint(
+            "size_bytes >= 0", name="ck_files_size_bytes"
+        ),
+        CheckConstraint(
+            "length(trim(original_name)) > 0",
+            name="ck_files_original_name"
+        ),
+        CheckConstraint(
+            "length(trim(storage_key)) > 0",
+            name="ck_files_storage_key"
+        ),
+        CheckConstraint(
+            "length(trim(mime_type)) > 0",
+            name="ck_files_mime_type"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid4
+    )
+    block_id: Mapped[UUID] = mapped_column(
+        ForeignKey("page_blocks.id", ondelete="CASCADE")
+    )
+    uploaded_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL"),
+        index=True
+    )
+    original_name: Mapped[str] = mapped_column(String(255))
+    storage_key: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now
+    )
