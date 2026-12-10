@@ -3,7 +3,7 @@ import asyncio
 from alembic import context
 from alembic.autogenerate import compare_metadata
 from alembic.util import CommandError
-from sqlalchemy import CheckConstraint, Column, ForeignKey, ForeignKeyConstraint, JSON, MetaData, Table, Uuid, pool
+from sqlalchemy import CheckConstraint, Column, ForeignKey, ForeignKeyConstraint, Index, JSON, MetaData, Table, Uuid, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import editor_models
@@ -59,6 +59,27 @@ def run_migrations(connection):
                 Column("column_id", Uuid(), ForeignKey("table_columns.id", ondelete="CASCADE"), primary_key=True),
                 Column("value", JSON(), nullable=False),
             )
+            # Revision 0005 adds indexes and replaces four single-column ones.
+            new_indexes = {
+                "ix_workspace_memberships_user_accepted",
+                "ix_page_favorites_user_id",
+                "ix_table_cells_column_table",
+                "ix_pages_workspace_created_id",
+                "ix_page_blocks_page_position_id",
+                "ix_table_columns_table_position_id",
+                "ix_table_rows_table_position_id",
+            }
+            for table in baseline.tables.values():
+                for index in list(table.indexes):
+                    if index.name in new_indexes:
+                        table.indexes.remove(index)
+            for table_name, index_name, column_name in [
+                ("pages", "ix_pages_workspace_id", "workspace_id"),
+                ("page_blocks", "ix_page_blocks_page_id", "page_id"),
+                ("table_columns", "ix_table_columns_table_id", "table_id"),
+                ("table_rows", "ix_table_rows_table_id", "table_id"),
+            ]:
+                Index(index_name, baseline.tables[table_name].c[column_name])
             differences = compare_metadata(migration_context, baseline)
             if differences:
                 raise CommandError(f"Existing schema differs from the baseline: {differences!r}")
