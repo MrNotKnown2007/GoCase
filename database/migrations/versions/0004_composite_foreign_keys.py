@@ -50,6 +50,7 @@ def upgrade():
     )
     op.drop_constraint("table_cells_row_id_fkey", "table_cells", type_="foreignkey")
     op.drop_constraint("table_cells_column_id_fkey", "table_cells", type_="foreignkey")
+    op.create_index("ix_table_cells_table_id", "table_cells", ["table_id"])
 
 
 def downgrade():
@@ -60,6 +61,7 @@ def downgrade():
                           ["column_id"], ["id"], ondelete="CASCADE")
     op.drop_constraint("fk_table_cells_column_table", "table_cells", type_="foreignkey")
     op.drop_constraint("fk_table_cells_row_table", "table_cells", type_="foreignkey")
+    op.drop_index("ix_table_cells_table_id", table_name="table_cells")
     op.drop_column("table_cells", "table_id")
 
     op.create_foreign_key("pages_parent_id_fkey", "pages", "pages",
