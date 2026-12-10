@@ -1,5 +1,6 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'pages/workspace_home_page.dart';
 import 'services/api_service.dart';
@@ -85,6 +86,8 @@ class GocaseApp extends StatelessWidget {
           ),
         ),
       ),
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('ru'), Locale('en')],
       home: const LoginPage(),
     );
   }

@@ -104,17 +104,17 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   }
 
   Future<void> _createWorkspace() async {
-    final name = await _askName(
-      title: 'Новое рабочее пространство',
-      hint: 'Например, Учёба',
-      action: 'Создать',
-    );
-    if (name == null) return;
+    // Создание не зависит от модального TextField: это исключает падение
+    // Flutter Web до отправки запроса. После создания пространство можно
+    // переименовать через меню рядом с его названием.
+    final name = 'Новое пространство ${_workspaces.length + 1}';
     try {
       final workspace = await _api.createWorkspace(name);
       await _loadWorkspaces(preferredId: workspace.id);
     } on DioException catch (error) {
       _showError(_messageFor(error));
+    } catch (error) {
+      _showError('Ошибка создания пространства: $error');
     }
   }
 
@@ -151,12 +151,9 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   Future<void> _createPage({String? parentId}) async {
     final workspace = _selectedWorkspace;
     if (workspace == null) return;
-    final title = await _askName(
-      title: parentId == null ? 'Новая страница' : 'Новая подстраница',
-      hint: 'Без названия',
-      action: 'Создать',
-    );
-    if (title == null) return;
+    final title = parentId == null
+        ? 'Новая страница ${_pages.length + 1}'
+        : 'Новая подстраница';
     try {
       final page = await _api.createPage(
         workspace.id,
@@ -174,17 +171,17 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
     required String hint,
     required String action,
   }) async {
-    final controller = TextEditingController();
+    var input = '';
     final value = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: TextField(
-          controller: controller,
           autofocus: true,
           maxLength: 200,
           decoration: InputDecoration(hintText: hint),
-          onSubmitted: (_) => Navigator.pop(context, controller.text.trim()),
+          onChanged: (value) => input = value,
+          onSubmitted: (_) => Navigator.pop(context, input.trim()),
         ),
         actions: [
           TextButton(
@@ -192,13 +189,16 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
             child: const Text('Отмена'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
+          onPressed: () {
+            final result = input.trim();
+            if (result.isEmpty) return;
+            Navigator.pop(context, result);
+          },
             child: Text(action),
           ),
         ],
       ),
     );
-    controller.dispose();
     if (value == null || value.trim().isEmpty) return null;
     return value.trim();
   }
@@ -371,17 +371,20 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                trailing: PopupMenuButton<String>(
-                  onSelected: (action) {
-                    if (action == 'rename') _renameWorkspace(workspace);
-                    if (action == 'invite') _inviteMember();
-                    if (action == 'delete') _deleteWorkspace(workspace);
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-                    if (workspace.role == 'owner') const PopupMenuItem(value: 'invite', child: Text('Пригласить пользователя')),
-                    if (workspace.role == 'owner') const PopupMenuItem(value: 'delete', child: Text('Удалить')),
-                  ],
+                trailing: SizedBox(
+                  width: 44,
+                  child: PopupMenuButton<String>(
+                    onSelected: (action) {
+                      if (action == 'rename') _renameWorkspace(workspace);
+                      if (action == 'invite') _inviteMember();
+                      if (action == 'delete') _deleteWorkspace(workspace);
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+                      if (workspace.role == 'owner') const PopupMenuItem(value: 'invite', child: Text('Пригласить пользователя')),
+                      if (workspace.role == 'owner') const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+                    ],
+                  ),
                 ),
                 onTap: () => chooseWorkspace(workspace),
               ),
@@ -455,23 +458,23 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
           leading: const Icon(Icons.description_outlined, size: 17),
           title: Text(page.title, maxLines: 1, overflow: TextOverflow.ellipsis),
           onTap: () => onOpen(page),
-          trailing: PopupMenuButton<String>(
-            tooltip: 'Действия страницы',
-            padding: EdgeInsets.zero,
-            onSelected: (action) {
-              if (action == 'child') _createPage(parentId: page.id);
-              if (action == 'delete') _deletePage(page);
-              if (action == 'rename') _renamePage(page);
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'child',
-                child: Text('Добавить подстраницу'),
-              ),
-              PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-              PopupMenuItem(value: 'delete', child: Text('Удалить')),
-            ],
-            child: const Icon(Icons.more_horiz_rounded, size: 18),
+          trailing: SizedBox(
+            width: 40,
+            child: PopupMenuButton<String>(
+              tooltip: 'Действия страницы',
+              padding: EdgeInsets.zero,
+              onSelected: (action) {
+                if (action == 'child') _createPage(parentId: page.id);
+                if (action == 'delete') _deletePage(page);
+                if (action == 'rename') _renamePage(page);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'child', child: Text('Добавить подстраницу')),
+                PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+                PopupMenuItem(value: 'delete', child: Text('Удалить')),
+              ],
+              child: const Icon(Icons.more_horiz_rounded, size: 18),
+            ),
           ),
         ),
         ..._pageTree(page.id, depth + 1, onOpen),
@@ -546,9 +549,11 @@ class _WorkspaceOverview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 920),
-      child: Padding(
+    child: SizedBox(
+      height: MediaQuery.sizeOf(context).height,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 920),
+        child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -628,6 +633,7 @@ class _WorkspaceOverview extends StatelessWidget {
                     ),
             ),
           ],
+        ),
         ),
       ),
     ),

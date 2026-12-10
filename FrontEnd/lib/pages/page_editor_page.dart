@@ -156,7 +156,7 @@ class _PageEditorPageState extends State<PageEditorPage> {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
     if (name == null || name.trim().isEmpty) return null;
     return name.trim();
   }
@@ -522,12 +522,21 @@ class _BlockRow extends StatelessWidget {
       children: [
         ReorderableDragStartListener(
           index: index,
-          child: const Padding(
-            padding: EdgeInsets.only(top: 13, right: 7),
-            child: Icon(
-              Icons.drag_indicator_rounded,
-              color: Color(0xFFB2B2B5),
-              size: 21,
+          child: Tooltip(
+            message: 'Перетащить блок',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.grab,
+              child: Container(
+                width: 30,
+                height: 42,
+                alignment: Alignment.topCenter,
+                padding: const EdgeInsets.only(top: 13, right: 5),
+                child: const Icon(
+                  Icons.drag_indicator_rounded,
+                  color: Color(0xFFB2B2B5),
+                  size: 21,
+                ),
+              ),
             ),
           ),
         ),
@@ -874,7 +883,7 @@ class _TableBlockState extends State<_TableBlock> {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
     if (name == null || name.isEmpty) return;
     try {
       await _api.addTableColumn(widget.tableId, name);
@@ -901,7 +910,7 @@ class _TableBlockState extends State<_TableBlock> {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
     return value == null || value.trim().isEmpty ? null : value.trim();
   }
 
