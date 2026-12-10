@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:dio/dio.dart';
 
+import 'pages/workspace_home_page.dart';
 import 'services/api_service.dart';
 
 const _ink = Color(0xFF1D1D1F);
@@ -10,6 +11,24 @@ const _canvas = Color(0xFFF7F7F7);
 const _accent = Color(0xFF262626);
 
 void main() => runApp(const GocaseApp());
+
+Future<void> _logoutFromWorkspace(BuildContext context) async {
+  final confirmed = await ApiService.instance.logout();
+  if (!context.mounted) return;
+  if (!confirmed) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Локальный выход выполнен, серверный отзыв не подтверждён',
+        ),
+      ),
+    );
+  }
+  Navigator.of(context).pushAndRemoveUntil(
+    MaterialPageRoute<void>(builder: (_) => const LoginPage()),
+    (_) => false,
+  );
+}
 
 class GocaseApp extends StatelessWidget {
   const GocaseApp({super.key});
@@ -131,7 +150,12 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
 
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => HomeShell(profile: profile)),
+        MaterialPageRoute<void>(
+          builder: (_) => WorkspaceHomePage(
+            profile: profile,
+            onLogout: _logoutFromWorkspace,
+          ),
+        ),
       );
     } on DioException catch (e) {
       if (!mounted) return;

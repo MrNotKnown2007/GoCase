@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import '../models/editor_models.dart';
+
 class UserProfile {
   const UserProfile({required this.id, required this.email, this.fullName});
 
@@ -20,7 +22,10 @@ class UserProfile {
 
   String get initials {
     final words = displayName.split(RegExp(r'\s+'));
-    return words.take(2).map((word) => word.substring(0, 1).toUpperCase()).join();
+    return words
+        .take(2)
+        .map((word) => word.substring(0, 1).toUpperCase())
+        .join();
   }
 }
 
@@ -28,14 +33,59 @@ class ApiService {
   ApiService._();
   static final ApiService instance = ApiService._();
 
-  final Dio _dio = Dio(BaseOptions(
-    baseUrl: const String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: 'http://127.0.0.1:8000',
+  final Dio _dio = Dio(
+    BaseOptions(
+      baseUrl: const String.fromEnvironment(
+        'API_BASE_URL',
+        defaultValue: 'http://127.0.0.1:8000',
+      ),
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
     ),
-    connectTimeout: const Duration(seconds: 10),
-    receiveTimeout: const Duration(seconds: 10),
-  ));
+  );
+
+  Dio get editorClient => _dio;
+  String? get accessToken => _accessToken;
+
+  Options get _authorized => Options(
+    headers: {'Authorization': 'Bearer ${_accessToken ?? ''}'},
+  );
+
+  Future<List<WorkspaceRecord>> getWorkspaces() async {
+    final response = await _dio.get<List<dynamic>>('/workspaces', options: _authorized);
+    return (response.data ?? const [])
+        .map((item) => WorkspaceRecord.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
+  }
+
+  Future<WorkspaceRecord> createWorkspace(String name, {String description = ''}) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/workspaces', data: {'name': name, 'description': description}, options: _authorized,
+    );
+    return WorkspaceRecord.fromJson(response.data!);
+  }
+
+  Future<WorkspaceRecord> updateWorkspace(String id, {String? name, String? description}) async {
+    final response = await _dio.patch<Map<String, dynamic>>(
+      '/workspaces/$id',
+      data: {'name': name, 'description': description},
+      options: _authorized,
+    );
+    return WorkspaceRecord.fromJson(response.data!);
+  }
+
+  Future<void> deleteWorkspace(String id) async {
+    await _dio.delete<void>('/workspaces/$id', options: _authorized);
+  }
+
+  Future<void> inviteToWorkspace(String id, {required String email, required String role}) async {
+    await _dio.post<void>('/workspaces/$id/invitations', data: {'email': email, 'role': role}, options: _authorized);
+  }
+
+  Future<List<Map<String, dynamic>>> getWorkspaceMembers(String id) async {
+    final response = await _dio.get<List<dynamic>>('/workspaces/$id/members', options: _authorized);
+    return (response.data ?? const []).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+  }
 
   // MVP: access-токен и профиль живут только в памяти приложения.
   String? _accessToken;
@@ -50,11 +100,10 @@ class ApiService {
     required String password,
     String? fullName,
   }) async {
-    await _dio.post('/auth/register', data: {
-      'email': email,
-      'password': password,
-      'full_name': fullName,
-    });
+    await _dio.post(
+      '/auth/register',
+      data: {'email': email, 'password': password, 'full_name': fullName},
+    );
   }
 
   Future<UserProfile> login(String email, String password) async {
@@ -94,7 +143,8 @@ class ApiService {
     clearSession();
     if (token == null) return true;
     try {
-      await _dio.post('/auth/jwt/logout',
+      await _dio.post(
+        '/auth/jwt/logout',
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
       return true;
