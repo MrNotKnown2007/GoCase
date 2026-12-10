@@ -107,5 +107,5 @@ class TableCell(Base):
     )
     row_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     column_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
-    table_id: Mapped[UUID] = mapped_column(Uuid)
+    table_id: Mapped[UUID] = mapped_column(Uuid, index=True)
     value: Mapped[object] = mapped_column(JSON, nullable=False)
