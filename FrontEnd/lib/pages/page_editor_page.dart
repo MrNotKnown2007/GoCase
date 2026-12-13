@@ -649,22 +649,19 @@ class _BlockRow extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ReorderableDragStartListener(
-          index: index,
-          child: Tooltip(
-            message: 'Перетащить блок',
-            child: MouseRegion(
-              cursor: SystemMouseCursors.grab,
-              child: Container(
-                width: 30,
-                height: 42,
-                alignment: Alignment.topCenter,
-                padding: const EdgeInsets.only(top: 13, right: 5),
-                child: const Icon(
-                  Icons.drag_indicator_rounded,
-                  color: Color(0xFFB2B2B5),
-                  size: 21,
-                ),
+        Tooltip(
+          message: 'Перетащить блок',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.grab,
+            child: Container(
+              width: 30,
+              height: 42,
+              alignment: Alignment.topCenter,
+              padding: const EdgeInsets.only(top: 13, right: 5),
+              child: const Icon(
+                Icons.drag_indicator_rounded,
+                color: Color(0xFFB2B2B5),
+                size: 21,
               ),
             ),
           ),
