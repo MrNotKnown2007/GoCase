@@ -510,7 +510,10 @@ class _NotionColumns extends StatelessWidget {
 
   Widget _column(BuildContext context, int column) {
     final columnBlocks = blocks
-        .where((block) => (block.content['column'] as num?)?.toInt() == column)
+        .where(
+          (block) =>
+              ((block.content['column'] as num?)?.toInt() ?? 0) == column,
+        )
         .toList();
     return DragTarget<BlockRecord>(
       onWillAcceptWithDetails: (_) => true,
