@@ -1,80 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="780" viewBox="0 0 1200 780">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820">
   <defs>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L9,3 L0,6 Z" fill="#555"/></marker>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0 0 L9 3 L0 6 Z" fill="#555"/></marker>
     <style>
-      .screen{stroke:#555;stroke-width:1.5;rx:8;ry:8}
-      .label{font:16px Arial;fill:#222;text-anchor:middle}
-      .small{font:13px Arial;fill:#444;text-anchor:middle}
-      .line{stroke:#555;stroke-width:1.5;fill:none;marker-end:url(#arrow)}
-      .title{font:bold 24px Arial;fill:#222;text-anchor:middle}
+      .box{stroke:#555;stroke-width:1.5;rx:8;ry:8}.txt{font:16px Arial;fill:#222;text-anchor:middle}.sub{font:13px Arial;fill:#555;text-anchor:middle}.title{font:bold 24px Arial;fill:#222;text-anchor:middle}.arrow{stroke:#555;stroke-width:1.6;fill:none;marker-end:url(#arrow)}.caption{font:13px Arial;fill:#333;text-anchor:middle;paint-order:stroke;stroke:#fff;stroke-width:7;stroke-linejoin:round}
     </style>
   </defs>
-  <rect width="1200" height="780" fill="#fff"/>
-  <text x="600" y="38" class="title">Диаграмма переходов интерфейса GoCase</text>
-
-  <circle cx="105" cy="75" r="16" fill="#fff" stroke="#555" stroke-width="2"/>
-  <path d="M105 91 L105 135 M78 112 L132 112 M105 135 L82 170 M105 135 L128 170" stroke="#555" stroke-width="2" fill="none"/>
-  <text x="105" y="195" class="small">Пользователь</text>
-  <path d="M105 170 L105 195 L475 195 L475 100" class="line"/>
-  <text x="285" y="185" class="small">открыть приложение</text>
-
-  <rect x="925" y="62" width="205" height="30" fill="#dff0ff" class="screen"/>
-  <text x="1027" y="83" class="small">обычный пользователь</text>
-  <rect x="925" y="102" width="205" height="30" fill="#e2f2dc" class="screen"/>
-  <text x="1027" y="123" class="small">владелец / редактор</text>
-
-  <rect x="475" y="70" width="250" height="62" fill="#eadfff" class="screen"/>
-  <text x="600" y="97" class="label">Страница авторизации</text>
-  <text x="600" y="119" class="small">Вход / регистрация</text>
-
-  <rect x="65" y="215" width="250" height="70" fill="#dff0ff" class="screen"/>
-  <text x="190" y="245" class="label">Главная страница</text>
-  <text x="190" y="268" class="small">рабочего пространства</text>
-
-  <rect x="475" y="215" width="250" height="70" fill="#dff0ff" class="screen"/>
-  <text x="600" y="245" class="label">Список страниц</text>
-  <text x="600" y="268" class="small">дерево страниц и пространства</text>
-
-  <rect x="885" y="215" width="250" height="70" fill="#dff0ff" class="screen"/>
-  <text x="1010" y="245" class="label">Приглашения</text>
-  <text x="1010" y="268" class="small">участники и роли</text>
-
-  <rect x="225" y="430" width="250" height="70" fill="#dff0ff" class="screen"/>
-  <text x="350" y="460" class="label">Редактор страницы</text>
-  <text x="350" y="483" class="small">блоки и колонки</text>
-
-  <rect x="575" y="430" width="250" height="70" fill="#dff0ff" class="screen"/>
-  <text x="700" y="460" class="label">Таблица редактора</text>
-  <text x="700" y="483" class="small">строки, столбцы, ячейки</text>
-
-  <rect x="925" y="430" width="210" height="70" fill="#e2f2dc" class="screen"/>
-  <text x="1030" y="460" class="label">Профиль</text>
-  <text x="1030" y="483" class="small">выход из системы</text>
-
-  <rect x="390" y="625" width="250" height="70" fill="#f2ead8" class="screen"/>
-  <text x="515" y="655" class="label">Модальное окно</text>
-  <text x="515" y="678" class="small">добавление блока</text>
-
-  <path d="M600 132 L600 215" class="line"/>
-  <text x="660" y="175" class="small">успешный вход</text>
-  <path d="M475 250 L315 250" class="line"/>
-  <text x="395" y="235" class="small">выбор пространства</text>
-  <path d="M725 250 L885 250" class="line"/>
-  <text x="805" y="235" class="small">управление участниками</text>
-  <path d="M315 285 L315 335 L350 335 L350 430" class="line"/>
-  <text x="285" y="325" class="small">открыть страницу</text>
-  <path d="M600 285 L600 360 L475 360 L475 430" class="line"/>
-  <text x="560" y="350" class="small">выбрать страницу</text>
-  <path d="M725 465 L825 465" class="line"/>
-  <text x="775" y="450" class="small">создать таблицу</text>
-  <path d="M350 500 L350 555 L515 555 L515 625" class="line"/>
-  <text x="420" y="545" class="small">добавить блок</text>
-  <path d="M640 660 L640 570 L475 570 L475 500" class="line"/>
-  <text x="650" y="560" class="small">закрыть меню</text>
-  <path d="M925 465 L875 465 L875 555 L640 555 L640 625" class="line"/>
-  <text x="815" y="545" class="small">редактирование данных</text>
-  <path d="M1030 430 L1030 350 L800 350 L800 155 L725 100" class="line"/>
-  <text x="1060" y="335" class="small">выход</text>
-  <path d="M225 465 L120 465 L120 335 L190 285" class="line"/>
-  <text x="100" y="390" class="small">назад</text>
+  <rect width="1100" height="820" fill="white"/><text x="550" y="35" class="title">Диаграмма переходов интерфейса GoCase</text>
+  <circle cx="550" cy="72" r="13" fill="white" stroke="#555" stroke-width="2"/><path d="M550 85 L550 117 M530 98 L570 98 M550 117 L533 140 M550 117 L567 140" stroke="#555" stroke-width="2" fill="none"/><text x="550" y="160" class="sub">Пользователь</text>
+  <rect x="425" y="190" width="250" height="62" fill="#eadfff" class="box"/><text x="550" y="217" class="txt">Авторизация</text><text x="550" y="238" class="sub">вход и регистрация</text><path d="M550 140 L550 190" class="arrow"/><text x="610" y="169" class="caption">открыть приложение</text>
+  <rect x="425" y="310" width="250" height="70" fill="#dff0ff" class="box"/><text x="550" y="339" class="txt">Рабочее пространство</text><text x="550" y="362" class="sub">пространства и страницы</text><path d="M550 252 L550 310" class="arrow"/><text x="610" y="286" class="caption">успешный вход</text>
+  <rect x="425" y="445" width="250" height="70" fill="#dff0ff" class="box"/><text x="550" y="474" class="txt">Редактор страницы</text><text x="550" y="497" class="sub">блоки и колонки</text><path d="M550 380 L550 445" class="arrow"/><text x="610" y="418" class="caption">открыть страницу</text>
+  <rect x="425" y="580" width="250" height="70" fill="#f2ead8" class="box"/><text x="550" y="609" class="txt">Таблица редактора</text><text x="550" y="632" class="sub">строки, столбцы, ячейки</text><path d="M550 515 L550 580" class="arrow"/><text x="610" y="553" class="caption">добавить таблицу</text>
+  <rect x="65" y="310" width="250" height="70" fill="#e2f2dc" class="box"/><text x="190" y="339" class="txt">Участники</text><text x="190" y="362" class="sub">приглашения и роли</text><path d="M425 345 L315 345" class="arrow"/><text x="370" y="332" class="caption">управлять участниками</text>
+  <rect x="785" y="310" width="250" height="70" fill="#e2f2dc" class="box"/><text x="910" y="339" class="txt">Профиль пользователя</text><text x="910" y="362" class="sub">выход из системы</text><path d="M675 345 L785 345" class="arrow"/><text x="730" y="332" class="caption">открыть профиль</text><path d="M910 310 L910 190 L675 190" class="arrow"/><text x="940" y="250" class="caption">выход</text>
+  <rect x="65" y="445" width="250" height="70" fill="#dff0ff" class="box"/><text x="190" y="474" class="txt">Новая страница</text><text x="190" y="497" class="sub">верхняя или вложенная</text><path d="M425 480 L315 480" class="arrow"/><text x="370" y="467" class="caption">создать страницу</text><path d="M190 445 L190 380" class="arrow"/><text x="145" y="415" class="caption">вернуться</text>
+  <rect x="785" y="445" width="250" height="70" fill="#dff0ff" class="box"/><text x="910" y="474" class="txt">Колонки редактора</text><text x="910" y="497" class="sub">drag-and-drop блоков</text><path d="M675 480 L785 480" class="arrow"/><text x="730" y="467" class="caption">перетащить блок</text>
 </svg>
