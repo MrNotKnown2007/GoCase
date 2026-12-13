@@ -543,8 +543,10 @@ class _NotionColumns extends StatelessWidget {
               ),
             ),
             for (final block in columnBlocks)
-              LongPressDraggable<BlockRecord>(
+              Draggable<BlockRecord>(
                 data: block,
+                maxSimultaneousDrags: 1,
+                dragAnchorStrategy: pointerDragAnchorStrategy,
                 feedback: Material(
                   color: Colors.transparent,
                   child: ConstrainedBox(
