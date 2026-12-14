@@ -69,6 +69,9 @@ class PageUpdate(PatchInput):
     title: Name | None = None
     content: str | None = Field(default=None, max_length=1000000)
 
+class PagePrivacy(Input):
+    is_private: bool
+
 class PageMove(Input):
     parent_id: UUID | None
 

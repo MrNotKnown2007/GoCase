@@ -59,6 +59,22 @@ async_session_maker = async_sessionmaker(
 
 async def create_db_and_tables():
     async with engine.begin() as conn:
+        # SQLite is a local development fallback, not the Alembic production DB.
+        # Upgrade an existing local pages table without discarding user data.
+        if engine.dialect.name == "sqlite":
+            pages_columns = await conn.run_sync(
+                lambda c: {x["name"] for x in inspect(c).get_columns("pages")}
+                if inspect(c).has_table("pages") else set()
+            )
+            if pages_columns:
+                if "deleted_at" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN deleted_at DATETIME")
+                if "deletion_batch_id" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN deletion_batch_id CHAR(32)")
+                if "is_private" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0")
+                await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_pages_workspace_deleted_at ON pages (workspace_id, deleted_at)")
+                await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_pages_deletion_batch_id ON pages (deletion_batch_id)")
         await conn.run_sync(Base.metadata.create_all)
 
         user_columns = await conn.run_sync(

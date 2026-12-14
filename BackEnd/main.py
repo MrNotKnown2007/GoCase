@@ -11,6 +11,7 @@ from fastapi_users import exceptions
 
 from db import User, create_db_and_tables, engine, get_async_session
 from editor_api import router as editor_router
+from search_api import router as search_router
 
 from schemas import (
     BearerResponseWithRefresh,
@@ -66,6 +67,7 @@ async def integrity_error(request: Request, exc: IntegrityError):
 
 # Подключение API редактора
 app.include_router(editor_router)
+app.include_router(search_router)
 
 
 # Настройка CORS для локальной разработки Flutter Web

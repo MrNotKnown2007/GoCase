@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
+from sqlalchemy import BigInteger, false, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
@@ -36,6 +36,8 @@ class Page(Base):
     __tablename__ = 'pages'
     __table_args__ = (
         Index("ix_pages_workspace_created_id", "workspace_id", "created_at", "id"),
+        Index("ix_pages_workspace_deleted_at", "workspace_id", "deleted_at"),
+        Index("ix_pages_deletion_batch_id", "deletion_batch_id"),
         CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_pages_not_self_parent"),
         UniqueConstraint("id", "workspace_id", name="uq_pages_id_workspace"),
         ForeignKeyConstraint(["parent_id", "workspace_id"], ["pages.id", "pages.workspace_id"], name="fk_pages_parent_workspace", ondelete="CASCADE"),
@@ -47,6 +49,28 @@ class Page(Base):
     content: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deletion_batch_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    is_private: Mapped[bool] = mapped_column(default=False, server_default=false())
+
+
+class PageGrant(Base):
+    __tablename__ = 'page_grants'
+    __table_args__ = (
+        CheckConstraint("role IN ('editor', 'reader')", name='ck_page_grants_role'),
+        Index('ix_page_grants_user_id', 'user_id'),
+    )
+    page_id: Mapped[UUID] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
+    role: Mapped[str] = mapped_column(String(20))
+
+
+class PageVisit(Base):
+    __tablename__ = 'page_visits'
+    __table_args__ = (Index('ix_page_visits_user_opened_at', 'user_id', 'opened_at'),)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
+    page_id: Mapped[UUID] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'), primary_key=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class Favorite(Base):
@@ -160,3 +184,13 @@ class StoredFile(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=now
     )
+
+
+class FileActivity(Base):
+    """Personal lists for uploaded file metadata; binary storage is separate."""
+    __tablename__ = 'file_activity'
+    __table_args__ = (Index('ix_file_activity_user_opened_at', 'user_id', 'opened_at'),)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
+    file_id: Mapped[UUID] = mapped_column(ForeignKey('files.id', ondelete='CASCADE'), primary_key=True)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    favorite: Mapped[bool] = mapped_column(default=False)

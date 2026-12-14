@@ -3,7 +3,7 @@ import asyncio
 from alembic import context
 from alembic.autogenerate import compare_metadata
 from alembic.util import CommandError
-from sqlalchemy import CheckConstraint, Column, ForeignKey, ForeignKeyConstraint, Index, JSON, MetaData, Table, Uuid, pool
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, MetaData, String, Table, Text, Uuid, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import editor_models
@@ -31,7 +31,7 @@ def run_migrations(connection):
             # ORM metadata (which now also contains auth_sessions from 0002).
             baseline = MetaData()
             for table in Base.metadata.sorted_tables:
-                if table.name not in {"auth_sessions", "table_cells", "files"}:
+                if table.name not in {"auth_sessions", "table_cells", "files", "page_visits", "file_activity", "page_grants", "pages"}:
                     table.to_metadata(baseline)
             # Revision 0004 replaced the page's original parent FK and added
             # composite keys to pages, rows and columns. Reconstruct the
@@ -44,15 +44,19 @@ def run_migrations(connection):
                 for constraint in list(table.constraints):
                     if isinstance(constraint, CheckConstraint) or constraint.name in added_constraints:
                         table.constraints.remove(constraint)
-            pages = baseline.tables["pages"]
-            # Remove the old composite FK elements from column/table metadata.
-            for fk in list(pages.foreign_keys):
-                if fk.constraint.name == "fk_pages_parent_workspace":
-                    pages.foreign_keys.remove(fk)
-                    fk.parent.foreign_keys.remove(fk)
-            pages.append_constraint(ForeignKeyConstraint(
-                ["parent_id"], ["pages.id"], ondelete="CASCADE"
-            ))
+            # Reconstruct revision 0001 directly: later search columns must not
+            # be included in the comparison with an unversioned legacy DB.
+            pages = Table(
+                "pages", baseline,
+                Column("id", Uuid(), primary_key=True),
+                Column("workspace_id", Uuid(), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False),
+                Column("parent_id", Uuid(), ForeignKey("pages.id", ondelete="CASCADE"), nullable=True),
+                Column("title", String(200), nullable=False),
+                Column("content", Text(), nullable=False),
+                Column("created_at", DateTime(timezone=True), nullable=False),
+                Column("updated_at", DateTime(timezone=True), nullable=False),
+            )
+            Index("ix_pages_parent_id", pages.c.parent_id)
             Table(
                 "table_cells", baseline,
                 Column("row_id", Uuid(), ForeignKey("table_rows.id", ondelete="CASCADE"), primary_key=True),
