@@ -1,0 +1,28 @@
+<mxfile host="app.diagrams.net" modified="2026-12-13T00:00:00.000Z" agent="GoCase" version="24.7.17">
+  <diagram id="gocase-transitions" name="Диаграмма переходов GoCase">
+    <mxGraphModel dx="1200" dy="820" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1200" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="actor" value="Пользователь" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;" vertex="1" parent="1"><mxGeometry x="550" y="30" width="40" height="80" as="geometry"/></mxCell>
+        <mxCell id="auth" value="Авторизация&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;вход и регистрация&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eadfff;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="445" y="150" width="250" height="65" as="geometry"/></mxCell>
+        <mxCell id="workspace" value="Рабочее пространство&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;пространства и страницы&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dff0ff;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="445" y="285" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="editor" value="Редактор страницы&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;блоки и колонки&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dff0ff;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="445" y="425" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="table" value="Таблица редактора&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;строки, столбцы, ячейки&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f2ead8;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="445" y="565" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="members" value="Участники&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;приглашения и роли&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e2f2dc;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="70" y="285" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="profile" value="Профиль пользователя&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;выход из системы&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e2f2dc;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="820" y="285" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="newpage" value="Новая страница&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;верхняя или вложенная&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dff0ff;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="70" y="425" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="columns" value="Колонки редактора&lt;br&gt;&lt;font style=&quot;font-size:12px&quot;&gt;перемещение блоков&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dff0ff;strokeColor=#666666;fontSize=16;" vertex="1" parent="1"><mxGeometry x="820" y="425" width="250" height="70" as="geometry"/></mxCell>
+        <mxCell id="e1" value="открыть приложение" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="actor" target="auth"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e2" value="успешный вход" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="auth" target="workspace"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e3" value="открыть страницу" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="workspace" target="editor"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e4" value="добавить таблицу" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="editor" target="table"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e5" value="управлять участниками" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="workspace" target="members"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e6" value="открыть профиль" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="workspace" target="profile"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e7" value="создать страницу" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="workspace" target="newpage"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e8" value="перетащить блок" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="editor" target="columns"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e9" value="выход" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;" edge="1" parent="1" source="profile" target="auth"><mxGeometry relative="1" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
