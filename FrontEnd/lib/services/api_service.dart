@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
 
+import '../models/editor_models.dart';
+
 class UserProfile {
   const UserProfile({required this.id, required this.email, this.fullName});
 
@@ -20,7 +22,10 @@ class UserProfile {
 
   String get initials {
     final words = displayName.split(RegExp(r'\s+'));
-    return words.take(2).map((word) => word.substring(0, 1).toUpperCase()).join();
+    return words
+        .take(2)
+        .map((word) => word.substring(0, 1).toUpperCase())
+        .join();
   }
 }
 
@@ -28,14 +33,16 @@ class ApiService {
   ApiService._();
   static final ApiService instance = ApiService._();
 
-  final Dio _dio = Dio(BaseOptions(
-    baseUrl: const String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: 'http://127.0.0.1:8000',
+  final Dio _dio = Dio(
+    BaseOptions(
+      baseUrl: const String.fromEnvironment(
+        'API_BASE_URL',
+        defaultValue: 'http://127.0.0.1:8000',
+      ),
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
     ),
-    connectTimeout: const Duration(seconds: 10),
-    receiveTimeout: const Duration(seconds: 10),
-  ));
+  );
 
   // Tokens stay in memory; no browser storage. One refresh at a time.
   String? _accessToken;
@@ -54,11 +61,10 @@ class ApiService {
     required String password,
     String? fullName,
   }) async {
-    await _dio.post('/auth/register', data: {
-      'email': email,
-      'password': password,
-      'full_name': fullName,
-    });
+    await _dio.post(
+      '/auth/register',
+      data: {'email': email, 'password': password, 'full_name': fullName},
+    );
   }
 
   Future<UserProfile> login(String email, String password) async {
@@ -116,7 +122,8 @@ class ApiService {
   Future<void> _performRefresh(String token, int version) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
-        '/auth/jwt/refresh', data: {'refresh_token': token},
+        '/auth/jwt/refresh',
+        data: {'refresh_token': token},
       );
       if (version != _sessionVersion) throw StateError('Session changed');
       _accessToken = response.data!['access_token'] as String;
@@ -144,7 +151,10 @@ class ApiService {
       path,
       data: data,
       queryParameters: queryParameters,
-      options: Options(method: method, headers: {'Authorization': 'Bearer $access'}),
+      options: Options(
+        method: method,
+        headers: {'Authorization': 'Bearer $access'},
+      ),
     );
     try {
       final result = await send(token);
@@ -153,7 +163,9 @@ class ApiService {
       }
       return result;
     } on DioException catch (e) {
-      if (e.response?.statusCode != 401 || version != _sessionVersion || _loggingOut) {
+      if (e.response?.statusCode != 401 ||
+          version != _sessionVersion ||
+          _loggingOut) {
         rethrow;
       }
       if (_accessToken == token) await _rotateRefresh(version);
@@ -168,7 +180,8 @@ class ApiService {
         }
         return result;
       } on DioException catch (retryError) {
-        if (retryError.response?.statusCode == 401 && version == _sessionVersion) {
+        if (retryError.response?.statusCode == 401 &&
+            version == _sessionVersion) {
           clearSession();
         }
         rethrow;
@@ -179,9 +192,11 @@ class ApiService {
   Future<UserProfile> getMe() async {
     final version = _sessionVersion;
     final response = await authorizedRequest<Map<String, dynamic>>(
-      '/users/me', method: 'GET',
+      '/users/me',
+      method: 'GET',
     );
-    if (version != _sessionVersion || _loggingOut) throw StateError('Session changed');
+    if (version != _sessionVersion || _loggingOut)
+      throw StateError('Session changed');
     final profile = UserProfile.fromJson(response.data!);
     currentUser = profile;
     return profile;
@@ -195,7 +210,11 @@ class ApiService {
       // Let an existing rotation finish so we revoke the newest refresh token.
       final pending = _refreshInFlight;
       if (pending != null) {
-        try { await pending; } catch (_) { /* Continue with local logout. */ }
+        try {
+          await pending;
+        } catch (_) {
+          /* Continue with local logout. */
+        }
       }
       final token = _accessToken;
       final refresh = _refreshToken;
@@ -203,7 +222,8 @@ class ApiService {
       if (token == null && refresh == null) return true;
       if (token != null) {
         try {
-          await _dio.post('/auth/jwt/logout',
+          await _dio.post(
+            '/auth/jwt/logout',
             options: Options(headers: {'Authorization': 'Bearer $token'}),
           );
           return true;
@@ -230,5 +250,72 @@ class ApiService {
     _refreshToken = null;
     _refreshInFlight = null;
     currentUser = null;
+  }
+
+  Future<List<WorkspaceRecord>> getWorkspaces() async {
+    final response = await authorizedRequest<List<dynamic>>(
+      '/workspaces',
+      method: 'GET',
+    );
+    return (response.data ?? const [])
+        .map(
+          (item) =>
+              WorkspaceRecord.fromJson(Map<String, dynamic>.from(item as Map)),
+        )
+        .toList();
+  }
+
+  Future<WorkspaceRecord> createWorkspace(
+    String name, {
+    String description = '',
+  }) async {
+    final response = await authorizedRequest<Map<String, dynamic>>(
+      '/workspaces',
+      method: 'POST',
+      data: {'name': name, 'description': description},
+    );
+    return WorkspaceRecord.fromJson(response.data!);
+  }
+
+  Future<WorkspaceRecord> updateWorkspace(
+    String id, {
+    String? name,
+    String? description,
+  }) async {
+    final response = await authorizedRequest<Map<String, dynamic>>(
+      '/workspaces/$id',
+      method: 'PATCH',
+      data: {
+        if (name != null) 'name': name,
+        if (description != null) 'description': description,
+      },
+    );
+    return WorkspaceRecord.fromJson(response.data!);
+  }
+
+  Future<void> deleteWorkspace(String id) async {
+    await authorizedRequest<void>('/workspaces/$id', method: 'DELETE');
+  }
+
+  Future<void> inviteToWorkspace(
+    String id, {
+    required String email,
+    required String role,
+  }) async {
+    await authorizedRequest<void>(
+      '/workspaces/$id/invitations',
+      method: 'POST',
+      data: {'email': email, 'role': role},
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getWorkspaceMembers(String id) async {
+    final response = await authorizedRequest<List<dynamic>>(
+      '/workspaces/$id/members',
+      method: 'GET',
+    );
+    return (response.data ?? const [])
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
   }
 }
