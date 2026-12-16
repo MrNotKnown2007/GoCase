@@ -14,6 +14,7 @@ from editor_models import Workspace, Membership, Page, Favorite, Block, PageTabl
 from editor_schemas import (WorkspaceCreate, WorkspaceUpdate, Invite, RoleUpdate, PageCreate, PageUpdate,
                             PageMove, BlockCreate, BlockUpdate, BlockOrder, TableCreate, ColumnCreate, Rename, CellUpdate)
 
+from file_storage import discard
 from search_core import record_page_visit
 from page_acl import page_role, page_roles, private_pages
 
@@ -169,7 +170,13 @@ async def delete_workspace(workspace_id: UUID, db: Session, user: Actor):
     await access(db, workspace_id, user, 'owner')
     await lock_workspace(db, workspace_id)
     w, _ = await access(db, workspace_id, user, 'owner')
-    return await remove(db, w)
+    keys = (await db.scalars(select(StoredFile.storage_key)
+        .join(Block, Block.id == StoredFile.block_id)
+        .join(Page, Page.id == Block.page_id).where(Page.workspace_id == workspace_id))).all()
+    response = await remove(db, w)
+    for key in keys:
+        discard(key)
+    return response
 
 
 @router.post('/workspaces/{workspace_id}/invitations', status_code=201)
@@ -373,6 +380,11 @@ async def create_block(page_id: UUID, body: BlockCreate, db: Session, user: Acto
 @router.patch('/blocks/{block_id}')
 async def update_block(block_id: UUID, body: BlockUpdate, db: Session, user: Actor):
     b, p = await block_access(db, block_id, user, 'editor')
+    attached = await db.scalar(select(StoredFile).where(StoredFile.block_id == b.id))
+    if attached:
+        # Keep server-owned fields when changing layout or caption.
+        body.content.update(file_id=str(attached.id), name=attached.original_name,
+                            url=f'/files/{attached.id}/content')
     b.content = body.content
     p.updated_at = now()
     t = await db.scalar(select(PageTable).where(PageTable.block_id == b.id)) if b.type == 'table' else None
@@ -383,7 +395,11 @@ async def update_block(block_id: UUID, body: BlockUpdate, db: Session, user: Act
 async def delete_block(block_id: UUID, db: Session, user: Actor):
     b, p = await block_access(db, block_id, user, 'editor')
     p.updated_at = now()
-    return await remove(db, b)
+    key = await db.scalar(select(StoredFile.storage_key).where(StoredFile.block_id == b.id))
+    response = await remove(db, b)
+    if key:
+        discard(key)
+    return response
 
 
 @router.put('/pages/{page_id}/blocks/order')
