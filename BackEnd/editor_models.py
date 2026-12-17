@@ -2,7 +2,7 @@
 from uuid import UUID, uuid4
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, false, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
+from sqlalchemy import BigInteger, false, text, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, JSON, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from db import Base
 
@@ -101,6 +101,7 @@ class PageTable(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     block_id: Mapped[UUID] = mapped_column(ForeignKey('page_blocks.id', ondelete='CASCADE'), unique=True)
     name: Mapped[str] = mapped_column(String(200))
+    appearance: Mapped[dict] = mapped_column(JSON, default=dict, server_default=text("'{}'"))
 
 
 class TableColumn(Base):
@@ -194,3 +195,26 @@ class FileActivity(Base):
     file_id: Mapped[UUID] = mapped_column(ForeignKey('files.id', ondelete='CASCADE'), primary_key=True)
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     favorite: Mapped[bool] = mapped_column(default=False)
+
+class PageVersion(Base):
+    """Immutable snapshot of a page's own content."""
+    __tablename__ = 'page_versions'
+    __table_args__ = (
+        UniqueConstraint('page_id', 'number', name='uq_page_versions_page_number'),
+        CheckConstraint('number >= 1', name='ck_page_versions_number'),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    page_id: Mapped[UUID] = mapped_column(ForeignKey('pages.id', ondelete='CASCADE'))
+    number: Mapped[int] = mapped_column(Integer)
+    author_id: Mapped[UUID | None] = mapped_column(ForeignKey('user.id', ondelete='SET NULL'))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    action: Mapped[str] = mapped_column(String(30))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+
+
+class VersionFile(Base):
+    """References to immutable binary objects retained by a page version."""
+    __tablename__ = 'page_version_files'
+    version_id: Mapped[UUID] = mapped_column(ForeignKey('page_versions.id', ondelete='CASCADE'), primary_key=True)
+    file_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    storage_key: Mapped[str] = mapped_column(String(255), index=True)

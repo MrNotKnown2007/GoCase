@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 import math
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, JsonValue, EmailStr, model_validator, StrictStr, StrictInt, StrictFloat
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, JsonValue, EmailStr, model_validator, field_validator, StrictBool, StrictStr, StrictInt, StrictFloat
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Role = Literal['editor', 'reader']
@@ -75,12 +75,47 @@ class PagePrivacy(Input):
 class PageMove(Input):
     parent_id: UUID | None
 
+Color = Annotated[str, StringConstraints(pattern=r'^#[0-9A-Fa-f]{6}$')]
+
+
+class BlockStyle(Input):
+    text_color: Color | None = None
+    background_color: Color | None = None
+
+
+class TableAppearance(Input):
+    text_color: Color | None = None
+    background_color: Color | None = None
+    header_background_color: Color | None = None
+    border_color: Color | None = None
+    density: Literal['compact', 'normal', 'comfortable'] = 'normal'
+    striped: StrictBool = False
+    show_borders: StrictBool = True
+
+
+def normalize_block_content(content):
+    if 'style' in content:
+        if not isinstance(content['style'], dict):
+            raise ValueError('style must be an object')
+        content = {**content, 'style': BlockStyle.model_validate(content['style']).model_dump(exclude_none=True)}
+    return content
+
+
 class BlockCreate(Input):
     type: BlockType
     content: dict[str, JsonValue] = Field(default_factory=dict)
 
-class BlockUpdate(Input):
-    content: dict[str, JsonValue]
+    _style = field_validator("content")(normalize_block_content)
+
+class BlockUpdate(PatchInput):
+    content: dict[str, JsonValue] | None = None
+    style: BlockStyle | None = None
+
+    _style = field_validator("content")(normalize_block_content)
+
+
+class DuplicatePage(Input):
+    title: Name | None = None
 
 class BlockOrder(Input):
     block_ids: list[UUID]
@@ -102,6 +137,12 @@ class TableCreate(Input):
     name: Name
     columns: list[ColumnCreate] = Field(default_factory=list, max_length=100)
     row_count: StrictInt = Field(default=1, ge=0, le=200)
+    appearance: TableAppearance | None = None
+
+
+class TableUpdate(PatchInput):
+    name: Name | None = None
+    appearance: TableAppearance | None = None
 
 class Rename(Input):
     name: Name

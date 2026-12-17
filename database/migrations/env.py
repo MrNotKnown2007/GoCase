@@ -3,7 +3,7 @@ import asyncio
 from alembic import context
 from alembic.autogenerate import compare_metadata
 from alembic.util import CommandError
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, MetaData, String, Table, Text, Uuid, pool
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, MetaData, String, Table, Text, Uuid, UniqueConstraint, pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import editor_models
@@ -31,8 +31,15 @@ def run_migrations(connection):
             # ORM metadata (which now also contains auth_sessions from 0002).
             baseline = MetaData()
             for table in Base.metadata.sorted_tables:
-                if table.name not in {"auth_sessions", "table_cells", "files", "page_visits", "file_activity", "page_grants", "pages"}:
+                if table.name not in {"auth_sessions", "table_cells", "files", "page_visits", "file_activity", "page_grants", "pages", "page_versions", "page_version_files", "page_tables"}:
                     table.to_metadata(baseline)
+            Table(
+                "page_tables", baseline,
+                Column("id", Uuid(), primary_key=True),
+                Column("block_id", Uuid(), ForeignKey("page_blocks.id", ondelete="CASCADE"), nullable=False),
+                Column("name", String(200), nullable=False),
+                UniqueConstraint("block_id"),
+            )
             # Revision 0004 replaced the page's original parent FK and added
             # composite keys to pages, rows and columns. Reconstruct the
             # original 0001 constraints for legacy PostgreSQL baseline checks.
