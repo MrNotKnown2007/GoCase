@@ -14,6 +14,7 @@ from files_api import router as files_router
 from export_api import router as export_router
 from editor_api import router as editor_router
 from search_api import router as search_router
+from versions_api import router as versions_router
 
 from schemas import (
     BearerResponseWithRefresh,
@@ -72,6 +73,7 @@ app.include_router(editor_router)
 app.include_router(files_router)
 app.include_router(export_router)
 app.include_router(search_router)
+app.include_router(versions_router)
 
 
 # Настройка CORS для локальной разработки Flutter Web

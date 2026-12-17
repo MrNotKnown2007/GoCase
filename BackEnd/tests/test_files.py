@@ -57,8 +57,10 @@ def test_attachment_lifecycle(client, setup, tmp_path):
     assert c.get(url, headers=auth(o)).content == b'hello'
     call(c, 'DELETE', path, 204, o)
     call(c, 'GET', url, 404, o)
-    assert not list(tmp_path.iterdir())
+    assert len(list(tmp_path.iterdir())) == 1  # retained by version history
     assert call(c, 'GET', p+'/blocks', 200, o) == []
+    call(c, 'DELETE', '/workspaces/'+w, 204, o)
+    assert not list(tmp_path.iterdir())
 
 
 def test_media_and_cleanup(client, setup, tmp_path):
@@ -72,7 +74,7 @@ def test_media_and_cleanup(client, setup, tmp_path):
     assert 'inline' in r.headers['content-disposition']
     assert 'attachment' in client.get(f['url']+'?download=true', headers=auth(o)).headers['content-disposition']
     call(client, 'DELETE', '/blocks/'+f['block_id'], 204, o)
-    assert not list(tmp_path.iterdir())
+    assert len(list(tmp_path.iterdir())) == 1  # retained by version history
     audio = io.BytesIO()
     with wave.open(audio, 'wb') as a:
         a.setparams((1, 1, 8000, 0, 'NONE', 'NONE'))
@@ -114,8 +116,8 @@ def test_export_and_csv(client, setup):
 
 
 def test_editor_permissions_and_rollback(client, setup, tmp_path, monkeypatch):
-    from sqlalchemy.ext.asyncio import AsyncSession
-    from editor_models import StoredFile
+    import files_api
+    from page_history import record_version
     from sqlalchemy.exc import IntegrityError
     o, w, p = setup
     email, _, editor = account(client)
@@ -124,17 +126,20 @@ def test_editor_permissions_and_rollback(client, setup, tmp_path, monkeypatch):
     b = call(client, 'PATCH', '/blocks/'+f['block_id'], 200, editor, {'content': {'column': 2}})
     assert b['content']['url'] == f['url']
     call(client, 'DELETE', '/files/'+f['id'], 204, editor)
-    original = AsyncSession.commit
+    before = set(tmp_path.iterdir())
+    versions = call(client, 'GET', p+'/versions', 200, o)
 
-    async def fail_attachment(db):
-        if any(isinstance(v, StoredFile) for v in db.new):
-            raise IntegrityError('file', {}, ValueError())
-        return await original(db)
+    async def fail_attachment(db, page, user, action):
+        # Fail after both the attachment and snapshot have been flushed.
+        await record_version(db, page, user.id, action)
+        raise IntegrityError('file', {}, ValueError())
 
-    monkeypatch.setattr(AsyncSession, 'commit', fail_attachment)
+    monkeypatch.setattr(files_api, 'save_content', fail_attachment)
     upload(client, p, editor, status=409)
-    assert not list(tmp_path.iterdir())
+    assert set(tmp_path.iterdir()) == before
     assert call(client, 'GET', p+'/blocks', 200, o) == []
+    assert call(client, 'GET', p+'/versions', 200, o) == versions
+
 
 
 def test_markdown_and_csv_validation():

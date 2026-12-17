@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from editor_api import (Actor, Session, data, delete_block, fail, find, next_position,
                         page_access)
 from editor_models import Block, StoredFile, now
+from page_history import ensure_baseline, save_content
 from file_storage import FORM_LIMIT, discard, location, save
 from search_api import file_access
 from search_core import record_file_visit
@@ -59,6 +60,7 @@ async def upload_file(page_id: UUID, file: UploadFile, db: Session, user: Actor)
         fail(507, 'File storage unavailable')
     try:
         page = await page_access(db, page_id, user, 'editor')
+        await ensure_baseline(db, page)
         fid = uuid4()
         block = Block(page_id=page_id, type=kind,
                       position=await next_position(db, Block, Block.page_id, page_id),
@@ -68,8 +70,7 @@ async def upload_file(page_id: UUID, file: UploadFile, db: Session, user: Actor)
         f = StoredFile(id=fid, block_id=block.id, uploaded_by=user.id, original_name=name,
                        storage_key=key, mime_type=mime, size_bytes=size)
         db.add(f)
-        page.updated_at = now()
-        await db.commit()
+        await save_content(db, page, user, 'upload')
     except Exception:
         discard(key)
         raise
