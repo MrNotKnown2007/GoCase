@@ -1,12 +1,35 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
-const _ink = Color(0xFF25252B);
-const _muted = Color(0xFF85858F);
-const _line = Color(0xFFECECF0);
-const _canvas = Color(0xFFF8F8FA);
-const _violet = Color(0xFF7464D8);
+import 'pages/workspace_home_page.dart';
+import 'services/api_service.dart';
+
+const _ink = Color(0xFF1D1D1F);
+const _muted = Color(0xFF77777C);
+const _line = Color(0xFFE5E5E7);
+const _canvas = Color(0xFFF7F7F7);
+const _accent = Color(0xFF262626);
 
 void main() => runApp(const GocaseApp());
+
+Future<void> _logoutFromWorkspace(BuildContext context) async {
+  final confirmed = await ApiService.instance.logout();
+  if (!context.mounted) return;
+  if (!confirmed) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Локальный выход выполнен, серверный отзыв не подтверждён',
+        ),
+      ),
+    );
+  }
+  Navigator.of(context).pushAndRemoveUntil(
+    MaterialPageRoute<void>(builder: (_) => const LoginPage()),
+    (_) => false,
+  );
+}
 
 class GocaseApp extends StatelessWidget {
   const GocaseApp({super.key});
@@ -14,7 +37,7 @@ class GocaseApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = ColorScheme.fromSeed(
-      seedColor: _violet,
+      seedColor: _accent,
       brightness: Brightness.light,
       surface: Colors.white,
     );
@@ -59,10 +82,12 @@ class GocaseApp extends StatelessWidget {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(11),
-            borderSide: const BorderSide(color: _violet, width: 1.4),
+            borderSide: const BorderSide(color: _accent, width: 1.4),
           ),
         ),
       ),
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('ru'), Locale('en')],
       home: const LoginPage(),
     );
   }
@@ -78,24 +103,105 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final _login = TextEditingController();
   final _password = TextEditingController();
-  String? _error;
+  final _fullName = TextEditingController();
+
+  bool _registerMode = false;
+  bool _loading = false;
   bool _hidePassword = true;
+
+  String? _error;
 
   @override
   void dispose() {
     _login.dispose();
     _password.dispose();
+    _fullName.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    if (_login.text.trim().isEmpty || _password.text.isEmpty) {
-      setState(() => _error = 'Заполните логин и пароль');
+  Future<void> _submit() async {
+    if (_loading) return;
+    final email = _login.text.trim();
+    final password = _password.text;
+    if (email.isEmpty || password.isEmpty) {
+      setState(() => _error = 'Заполните email и пароль');
       return;
     }
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => const HomeShell()),
-    );
+    if (_registerMode && password.length < 8) {
+      setState(() => _error = 'Пароль должен содержать не менее 8 символов');
+      return;
+    }
+    final api = ApiService.instance;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      if (_registerMode) {
+        final name = _fullName.text.trim();
+        await api.register(
+          email: email,
+          password: password,
+          fullName: name.isEmpty ? null : name,
+        );
+        if (!mounted) return;
+        // Если автоматический вход не удастся, можно повторить только вход.
+        setState(() => _registerMode = false);
+      }
+      final profile = await api.login(email, password);
+
+      if (!mounted) return;
+
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => WorkspaceHomePage(
+            profile: profile,
+            onLogout: _logoutFromWorkspace,
+          ),
+        ),
+      );
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final data = e.response?.data;
+      final detail = data is Map ? data['detail'] : null;
+      String message;
+      if (detail == 'REGISTER_USER_ALREADY_EXISTS') {
+        message = 'Пользователь с таким email уже существует';
+      } else if (detail == 'LOGIN_BAD_CREDENTIALS' ||
+          detail == 'LOGIN_USER_NOT_VERIFIED') {
+        message = 'Не удалось войти: проверьте email, пароль и статус аккаунта';
+      } else if (e.response?.statusCode == 422) {
+        message = 'Проверьте формат email и заполнение полей';
+      } else if (e.response == null) {
+        message =
+            'Не удалось связаться с сервером. Проверьте, запущен ли backend';
+      } else {
+        message = 'Ошибка сервера (${e.response?.statusCode})';
+      }
+      setState(() => _error = message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Не удалось обработать ответ сервера');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _checkConnection() async {
+    try {
+      await ApiService.instance.healthCheck();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Backend доступен')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Backend недоступен. Проверьте сервер и CORS'),
+        ),
+      );
+    }
   }
 
   @override
@@ -111,7 +217,7 @@ class _LoginPageState extends State<LoginPage> {
                   child: Container(
                     margin: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF24212F),
+                      color: const Color(0xFF202020),
                       borderRadius: BorderRadius.circular(25),
                     ),
                     child: Stack(
@@ -119,15 +225,13 @@ class _LoginPageState extends State<LoginPage> {
                         Positioned(
                           right: -80,
                           top: -110,
-                          child: _GlowOrb(size: 360, color: _violet),
+                          child: _GlowOrb(size: 360, color: Colors.white),
                         ),
                         Positioned(
                           left: 54,
                           top: 50,
                           child: Row(
                             children: [
-                              _LogoAsset(width: 58, height: 42),
-                              const SizedBox(width: 12),
                               const Text(
                                 'gocase',
                                 style: TextStyle(
@@ -197,8 +301,6 @@ class _LoginPageState extends State<LoginPage> {
                           if (!wide) ...[
                             Row(
                               children: [
-                                _LogoAsset(width: 58, height: 42),
-                                const SizedBox(width: 12),
                                 const Text(
                                   'gocase',
                                   style: TextStyle(
@@ -211,9 +313,11 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 50),
                           ],
-                          const Text(
-                            'С возвращением',
-                            style: TextStyle(
+                          Text(
+                            _registerMode
+                                ? 'Создать аккаунт'
+                                : 'С возвращением',
+                            style: const TextStyle(
                               fontSize: 28,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -.7,
@@ -221,19 +325,36 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                           ),
                           const SizedBox(height: 8),
-                          const Text(
-                            'Войдите, чтобы продолжить работу',
-                            style: TextStyle(color: _muted, fontSize: 14),
+                          Text(
+                            _registerMode
+                                ? 'Зарегистрируйтесь в Gocase'
+                                : 'Войдите, чтобы продолжить работу',
+                            style: const TextStyle(color: _muted, fontSize: 14),
                           ),
                           const SizedBox(height: 34),
-                          const _FieldLabel('Логин'),
+                          if (_registerMode) ...[
+                            const _FieldLabel('Имя (необязательно)'),
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: _fullName,
+                              enabled: !_loading,
+                              textInputAction: TextInputAction.next,
+                              decoration: const InputDecoration(
+                                hintText: 'Ваше имя',
+                              ),
+                            ),
+                            const SizedBox(height: 19),
+                          ],
+                          const _FieldLabel('Email'),
                           const SizedBox(height: 8),
                           TextField(
                             controller: _login,
+                            enabled: !_loading,
+                            keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             decoration: const InputDecoration(
-                              hintText: 'Введите логин',
-                              prefixIcon: Icon(Icons.person_outline_rounded),
+                              hintText: 'name@example.com',
+                              prefixIcon: Icon(Icons.email_outlined),
                             ),
                           ),
                           const SizedBox(height: 19),
@@ -241,6 +362,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 8),
                           TextField(
                             controller: _password,
+                            enabled: !_loading,
                             obscureText: _hidePassword,
                             onSubmitted: (_) => _submit(),
                             decoration: InputDecoration(
@@ -268,31 +390,57 @@ class _LoginPageState extends State<LoginPage> {
                             Text(
                               _error!,
                               style: const TextStyle(
-                                color: Color(0xFFCB4C61),
+                                color: Color(0xFF555555),
                                 fontSize: 13,
                               ),
                             ),
                           ],
                           const SizedBox(height: 25),
                           FilledButton(
-                            onPressed: _submit,
+                            onPressed: _loading ? null : _submit,
                             style: FilledButton.styleFrom(
                               minimumSize: const Size.fromHeight(50),
-                              backgroundColor: _violet,
+                              backgroundColor: _accent,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(11),
                               ),
                             ),
-                            child: const Text(
-                              'Войти',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
+                            child: _loading
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Text(
+                                    _registerMode
+                                        ? 'Зарегистрироваться'
+                                        : 'Войти',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                           ),
                           const SizedBox(height: 24),
-                          const Text(
-                            'Демо-режим: введите любые логин и пароль',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: _muted, fontSize: 12),
+                          TextButton(
+                            onPressed: _loading
+                                ? null
+                                : () => setState(() {
+                                    _registerMode = !_registerMode;
+                                    _error = null;
+                                  }),
+                            child: Text(
+                              _registerMode
+                                  ? 'Уже есть аккаунт? Войти'
+                                  : 'Нет аккаунта? Зарегистрироваться',
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loading ? null : _checkConnection,
+                            child: const Text(
+                              'Проверить соединение с сервером',
+                            ),
                           ),
                         ],
                       ),
@@ -309,7 +457,9 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, required this.profile});
+
+  final UserProfile profile;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -328,19 +478,19 @@ class _HomeShellState extends State<HomeShell> {
       'Личное',
       'Мои заметки и планы',
       Icons.person_outline_rounded,
-      const Color(0xFFECE8FF),
+      const Color(0xFFF0F0F0),
     ),
     _Workspace(
       'Учёба',
       'Проектная работа по ТППО',
       Icons.school_outlined,
-      const Color(0xFFE2F3EF),
+      const Color(0xFFF0F0F0),
     ),
     _Workspace(
       'Идеи',
       'Черновики и вдохновение',
       Icons.lightbulb_outline_rounded,
-      const Color(0xFFFFF0D9),
+      const Color(0xFFF0F0F0),
     ),
   ];
 
@@ -352,7 +502,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: 'Личное',
       updated: 'Сегодня, 10:42',
       icon: Icons.checklist_rounded,
-      color: const Color(0xFFEDE9FF),
+      color: const Color(0xFFF1F1F1),
       favorite: true,
     ),
     _Document(
@@ -361,7 +511,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: 'Учёба',
       updated: 'Вчера, 18:20',
       icon: Icons.description_outlined,
-      color: const Color(0xFFE5F4EE),
+      color: const Color(0xFFF1F1F1),
       shared: true,
     ),
     _Document(
@@ -370,7 +520,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: 'Идеи',
       updated: 'Вчера, 14:05',
       icon: Icons.auto_awesome_outlined,
-      color: const Color(0xFFFFF1D9),
+      color: const Color(0xFFF1F1F1),
       favorite: true,
     ),
     _Document(
@@ -379,7 +529,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: 'Учёба',
       updated: '12 ноября',
       icon: Icons.folder_open_outlined,
-      color: const Color(0xFFE4F0FF),
+      color: const Color(0xFFF1F1F1),
       shared: true,
     ),
     _Document(
@@ -388,7 +538,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: 'Личное',
       updated: '7 ноября',
       icon: Icons.delete_outline_rounded,
-      color: const Color(0xFFF2E9E9),
+      color: const Color(0xFFF1F1F1),
       deleted: true,
     ),
   ];
@@ -447,7 +597,7 @@ class _HomeShellState extends State<HomeShell> {
       workspace: _workspace,
       updated: 'Только что',
       icon: Icons.article_outlined,
-      color: const Color(0xFFEDE9FF),
+      color: const Color(0xFFF1F1F1),
     );
     setState(() {
       _documents.insert(0, page);
@@ -469,7 +619,7 @@ class _HomeShellState extends State<HomeShell> {
           name.trim(),
           'Новое пространство',
           Icons.work_outline_rounded,
-          const Color(0xFFEDE9FF),
+          const Color(0xFFF1F1F1),
         ),
       );
       _workspace = name.trim();
@@ -657,6 +807,7 @@ class _HomeShellState extends State<HomeShell> {
         selectedTab: _settingsTab,
         onSelectTab: (tab) => setState(() => _settingsTab = tab),
         workspaces: _workspaces,
+        profile: widget.profile,
       );
     }
     if (_openDocument != null) {
@@ -720,7 +871,22 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  void _logout() {
+  bool _loggingOut = false;
+
+  Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
+    final confirmed = await ApiService.instance.logout();
+    if (!mounted) return;
+    if (!confirmed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Локальный выход выполнен, серверный отзыв не подтверждён',
+          ),
+        ),
+      );
+    }
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const LoginPage()),
       (_) => false,
@@ -933,24 +1099,36 @@ class _Sidebar extends StatelessWidget {
                     ),
                     child: Row(
                       children: [
-                        const _Avatar(initials: 'АК', size: 34),
+                        _Avatar(
+                          initials:
+                              ApiService.instance.currentUser?.initials ?? '?',
+                          size: 34,
+                        ),
                         const SizedBox(width: 10),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Алексей К.',
-                                style: TextStyle(
+                                ApiService.instance.currentUser?.displayName ??
+                                    'Пользователь',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
                                   color: _ink,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(height: 3),
+                              const SizedBox(height: 3),
                               Text(
-                                'Личный аккаунт',
-                                style: TextStyle(color: _muted, fontSize: 10.5),
+                                ApiService.instance.currentUser?.email ?? '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _muted,
+                                  fontSize: 10.5,
+                                ),
                               ),
                             ],
                           ),
@@ -1091,7 +1269,7 @@ class _TopBar extends StatelessWidget {
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('Новая страница'),
               style: FilledButton.styleFrom(
-                backgroundColor: _violet,
+                backgroundColor: _accent,
                 foregroundColor: Colors.white,
                 minimumSize: const Size(160, 38),
                 shape: RoundedRectangleBorder(
@@ -1107,7 +1285,10 @@ class _TopBar extends StatelessWidget {
             ),
           const SizedBox(width: 10),
           if (!compact)
-            const _Avatar(initials: 'АК', size: 34)
+            _Avatar(
+              initials: ApiService.instance.currentUser?.initials ?? '?',
+              size: 34,
+            )
           else
             const Icon(
               Icons.notifications_none_rounded,
@@ -1151,30 +1332,30 @@ class _HomeOverview extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Понедельник, 17 ноября',
+                        const Text(
+                          'Главная',
                           style: TextStyle(
                             color: _muted,
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
-                        SizedBox(height: 9),
+                        const SizedBox(height: 9),
                         Text(
-                          'Доброе утро, Алексей 👋',
-                          style: TextStyle(
+                          'Привет, ${ApiService.instance.currentUser?.displayName ?? 'пользователь'} 👋',
+                          style: const TextStyle(
                             color: _ink,
                             fontSize: 29,
                             fontWeight: FontWeight.w700,
                             letterSpacing: -.9,
                           ),
                         ),
-                        SizedBox(height: 7),
-                        Text(
+                        const SizedBox(height: 7),
+                        const Text(
                           'Продолжим с того места, где остановились?',
                           style: TextStyle(color: _muted, fontSize: 14),
                         ),
@@ -1207,7 +1388,7 @@ class _HomeOverview extends StatelessWidget {
                     onPressed: () => onNavigate('favorites'),
                     icon: const Icon(Icons.arrow_forward_rounded, size: 15),
                     label: const Text('Все избранное'),
-                    style: TextButton.styleFrom(foregroundColor: _violet),
+                    style: TextButton.styleFrom(foregroundColor: _accent),
                   ),
                 ],
               ),
@@ -1252,7 +1433,7 @@ class _HomeOverview extends StatelessWidget {
                     onPressed: () => onNavigate('recent'),
                     icon: const Icon(Icons.arrow_forward_rounded, size: 15),
                     label: const Text('Все недавние'),
-                    style: TextButton.styleFrom(foregroundColor: _violet),
+                    style: TextButton.styleFrom(foregroundColor: _accent),
                   ),
                 ],
               ),
@@ -1282,14 +1463,14 @@ class _WelcomeCard extends StatelessWidget {
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF7464D8), Color(0xFF9384EA)],
+          colors: [Color(0xFF262626), Color(0xFF484848)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-            color: _violet.withValues(alpha: .18),
+            color: Colors.black.withValues(alpha: .14),
             blurRadius: 24,
             offset: const Offset(0, 10),
           ),
@@ -1356,7 +1537,7 @@ class _WelcomeCard extends StatelessWidget {
                   label: const Text('Новая страница'),
                   style: FilledButton.styleFrom(
                     backgroundColor: Colors.white,
-                    foregroundColor: _violet,
+                    foregroundColor: _accent,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 11,
@@ -1526,7 +1707,7 @@ class _DocumentRow extends StatelessWidget {
             ),
             if (showWorkspace && MediaQuery.sizeOf(context).width > 700) ...[
               const SizedBox(width: 15),
-              _Pill(label: document.workspace, color: const Color(0xFFF1F0F7)),
+              _Pill(label: document.workspace, color: const Color(0xFFF1F1F1)),
             ],
             if (MediaQuery.sizeOf(context).width > 700) ...[
               const SizedBox(width: 18),
@@ -1551,7 +1732,7 @@ class _DocumentRow extends StatelessWidget {
                     ? Icons.star_rounded
                     : Icons.star_border_rounded,
                 size: 19,
-                color: document.favorite ? const Color(0xFFE7AA45) : _muted,
+                color: document.favorite ? _accent : _muted,
               ),
             ),
           ],
@@ -1588,11 +1769,7 @@ class _QuickCard extends StatelessWidget {
                 children: [
                   _DocumentIcon(document: document, size: 32),
                   const Spacer(),
-                  const Icon(
-                    Icons.star_rounded,
-                    size: 18,
-                    color: Color(0xFFE7AA45),
-                  ),
+                  const Icon(Icons.star_rounded, size: 18, color: _accent),
                 ],
               ),
               const Spacer(),
@@ -1683,9 +1860,7 @@ class _DocumentEditorState extends State<_DocumentEditor> {
                       widget.document.favorite
                           ? Icons.star_rounded
                           : Icons.star_border_rounded,
-                      color: widget.document.favorite
-                          ? const Color(0xFFE7AA45)
-                          : _muted,
+                      color: widget.document.favorite ? _accent : _muted,
                     ),
                   ),
                   const SizedBox(width: 5),
@@ -1698,7 +1873,7 @@ class _DocumentEditorState extends State<_DocumentEditor> {
                     },
                     icon: const Icon(Icons.check_rounded, size: 17),
                     label: const Text('Сохранить'),
-                    style: FilledButton.styleFrom(backgroundColor: _violet),
+                    style: FilledButton.styleFrom(backgroundColor: _accent),
                   ),
                 ],
               ),
@@ -1832,11 +2007,13 @@ class _SettingsPage extends StatelessWidget {
     required this.selectedTab,
     required this.onSelectTab,
     required this.workspaces,
+    required this.profile,
   });
 
   final String selectedTab;
   final ValueChanged<String> onSelectTab;
   final List<_Workspace> workspaces;
+  final UserProfile profile;
 
   static const _tabs = [
     ('Профиль', Icons.person_outline_rounded),
@@ -1898,12 +2075,14 @@ class _SettingsPage extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 26),
-                    Expanded(child: _settingsContent(context, workspaces)),
+                    Expanded(
+                      child: _settingsContent(context, workspaces, profile),
+                    ),
                   ],
                 ),
               if (mobile) ...[
                 const SizedBox(height: 16),
-                _settingsContent(context, workspaces),
+                _settingsContent(context, workspaces, profile),
               ],
             ],
           ),
@@ -1912,7 +2091,11 @@ class _SettingsPage extends StatelessWidget {
     );
   }
 
-  Widget _settingsContent(BuildContext context, List<_Workspace> spaces) {
+  Widget _settingsContent(
+    BuildContext context,
+    List<_Workspace> spaces,
+    UserProfile profile,
+  ) {
     switch (selectedTab) {
       case 'Безопасность':
         return _SettingsCard(
@@ -2003,7 +2186,7 @@ class _SettingsPage extends StatelessWidget {
                   onPressed: () => _inviteDialog(context),
                   icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
                   label: const Text('Пригласить'),
-                  style: FilledButton.styleFrom(backgroundColor: _violet),
+                  style: FilledButton.styleFrom(backgroundColor: _accent),
                 ),
               ),
               const SizedBox(height: 8),
@@ -2031,26 +2214,35 @@ class _SettingsPage extends StatelessWidget {
           ),
         );
       default:
-        return _profileSettings(context);
+        return _profileSettings(profile);
     }
   }
 
-  Widget _profileSettings(BuildContext context) {
+  Widget _profileSettings(UserProfile profile) {
+    final displayName = profile.fullName?.trim().isNotEmpty == true
+        ? profile.fullName!.trim()
+        : profile.email.split('@').first;
+    final initials = displayName
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part.substring(0, 1).toUpperCase())
+        .join();
     return _SettingsCard(
       title: 'Личные данные',
       subtitle: 'Информация, которая отображается в вашем аккаунте.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Center(
+          Center(
             child: Column(
               children: [
-                _Avatar(initials: 'АК', size: 66),
+                _Avatar(initials: initials.isEmpty ? 'G' : initials, size: 66),
                 SizedBox(height: 9),
                 Text(
-                  'Изменить фото',
+                  displayName,
                   style: TextStyle(
-                    color: _violet,
+                    color: _accent,
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
@@ -2061,26 +2253,15 @@ class _SettingsPage extends StatelessWidget {
           const SizedBox(height: 23),
           const _FieldLabel('Имя'),
           const SizedBox(height: 7),
-          const TextField(decoration: InputDecoration(hintText: 'Алексей К.')),
+          _ProfileValue(value: profile.fullName ?? 'Не указано'),
           const SizedBox(height: 15),
           const _FieldLabel('Электронная почта'),
           const SizedBox(height: 7),
-          const TextField(
-            decoration: InputDecoration(hintText: 'alexey@example.com'),
-          ),
-          const SizedBox(height: 15),
-          const _FieldLabel('О себе'),
-          const SizedBox(height: 7),
-          const TextField(
-            minLines: 3,
-            maxLines: 3,
-            decoration: InputDecoration(hintText: 'Пара слов о себе'),
-          ),
-          const SizedBox(height: 18),
-          FilledButton(
-            onPressed: () => _showDemoNotice(context),
-            style: FilledButton.styleFrom(backgroundColor: _violet),
-            child: const Text('Сохранить изменения'),
+          _ProfileValue(value: profile.email),
+          const SizedBox(height: 10),
+          const Text(
+            'Данные загружены из аккаунта на сервере.',
+            style: TextStyle(color: _muted, fontSize: 12),
           ),
         ],
       ),
@@ -2144,7 +2325,7 @@ class _WorkspaceSettingRow extends StatelessWidget {
               color: workspace.color,
               borderRadius: BorderRadius.circular(11),
             ),
-            child: Icon(workspace.icon, color: _violet, size: 19),
+            child: Icon(workspace.icon, color: _accent, size: 19),
           ),
           const SizedBox(width: 11),
           Expanded(
@@ -2167,7 +2348,7 @@ class _WorkspaceSettingRow extends StatelessWidget {
               ],
             ),
           ),
-          const _Pill(label: 'Владелец', color: Color(0xFFEDE9FF)),
+          const _Pill(label: 'Владелец', color: Color(0xFFF1F1F1)),
           IconButton(
             onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -2339,12 +2520,12 @@ class _SettingsNavTile extends StatelessWidget {
         dense: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         selected: active,
-        selectedTileColor: const Color(0xFFF0EDFF),
-        leading: Icon(icon, size: 18, color: active ? _violet : _muted),
+        selectedTileColor: const Color(0xFFF0F0F0),
+        leading: Icon(icon, size: 18, color: active ? _accent : _muted),
         title: Text(
           label,
           style: TextStyle(
-            color: active ? _violet : _ink,
+            color: active ? _accent : _ink,
             fontSize: 12,
             fontWeight: active ? FontWeight.w600 : FontWeight.w500,
           ),
@@ -2424,7 +2605,7 @@ class _WorkspaceTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
-        color: active ? const Color(0xFFF4F1FF) : Colors.transparent,
+        color: active ? const Color(0xFFF0F0F0) : Colors.transparent,
         borderRadius: BorderRadius.circular(9),
         child: InkWell(
           onTap: onTap,
@@ -2443,7 +2624,7 @@ class _WorkspaceTile extends StatelessWidget {
                   child: Icon(
                     workspace.icon,
                     size: 14,
-                    color: const Color(0xFF6252C9),
+                    color: const Color(0xFF333333),
                   ),
                 ),
                 const SizedBox(width: 9),
@@ -2452,7 +2633,7 @@ class _WorkspaceTile extends StatelessWidget {
                     workspace.name,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: active ? _violet : _ink,
+                      color: active ? _accent : _ink,
                       fontSize: 12,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
@@ -2461,7 +2642,7 @@ class _WorkspaceTile extends StatelessWidget {
                 Icon(
                   Icons.keyboard_arrow_down_rounded,
                   size: 17,
-                  color: active ? _violet : _muted,
+                  color: active ? _accent : _muted,
                 ),
               ],
             ),
@@ -2492,7 +2673,7 @@ class _NavTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 3),
       child: Material(
-        color: active ? const Color(0xFFF1EEFF) : Colors.transparent,
+        color: active ? const Color(0xFFF0F0F0) : Colors.transparent,
         borderRadius: BorderRadius.circular(9),
         child: InkWell(
           onTap: onTap,
@@ -2501,14 +2682,14 @@ class _NavTile extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             child: Row(
               children: [
-                Icon(icon, size: 18, color: active ? _violet : _muted),
+                Icon(icon, size: 18, color: active ? _accent : _muted),
                 const SizedBox(width: 11),
                 Expanded(
                   child: Text(
                     label,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: active ? _violet : _ink,
+                      color: active ? _accent : _ink,
                       fontSize: 12,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                     ),
@@ -2539,35 +2720,10 @@ class _BrandMark extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: _violet,
+        color: _accent,
         borderRadius: BorderRadius.circular(size * .29),
       ),
       child: Icon(Icons.widgets_rounded, color: Colors.white, size: size * .57),
-    );
-  }
-}
-
-class _LogoAsset extends StatelessWidget {
-  const _LogoAsset({required this.width, required this.height});
-
-  final double width;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: width,
-      height: height,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(9),
-      ),
-      child: Image.asset(
-        'assets/images/Gclogo.png',
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => const _BrandMark(size: 34),
-      ),
     );
   }
 }
@@ -2585,13 +2741,13 @@ class _Avatar extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: const Color(0xFFEAE5FF),
+        color: const Color(0xFFE8E8E8),
         borderRadius: BorderRadius.circular(size / 2),
       ),
       child: Text(
         initials,
         style: TextStyle(
-          color: _violet,
+          color: _accent,
           fontSize: size * .31,
           fontWeight: FontWeight.w700,
         ),
@@ -2615,7 +2771,7 @@ class _DocumentIcon extends StatelessWidget {
         color: document.color,
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Icon(document.icon, size: size * .52, color: _violet),
+      child: Icon(document.icon, size: size * .52, color: _accent),
     );
   }
 }
@@ -2637,7 +2793,7 @@ class _Pill extends StatelessWidget {
       child: Text(
         label,
         style: const TextStyle(
-          color: Color(0xFF6558B2),
+          color: Color(0xFF454545),
           fontSize: 10,
           fontWeight: FontWeight.w600,
         ),
@@ -2669,7 +2825,7 @@ class _EmptyPanel extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Icon(icon, color: _violet, size: 34),
+          Icon(icon, color: _accent, size: 34),
           const SizedBox(height: 11),
           Text(
             title,
@@ -2710,6 +2866,24 @@ class _SectionHeading extends StatelessWidget {
   }
 }
 
+class _ProfileValue extends StatelessWidget {
+  const _ProfileValue({required this.value});
+
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF4F4F4),
+      border: Border.all(color: _line),
+      borderRadius: BorderRadius.circular(11),
+    ),
+    child: Text(value, style: const TextStyle(color: _ink, fontSize: 13)),
+  );
+}
+
 class _FieldLabel extends StatelessWidget {
   const _FieldLabel(this.text);
 
@@ -2743,9 +2917,9 @@ class _EditorTool extends StatelessWidget {
   Widget build(BuildContext context) {
     return ActionChip(
       onPressed: onTap,
-      avatar: Icon(icon, size: 16, color: _violet),
+      avatar: Icon(icon, size: 16, color: _accent),
       label: Text(label, style: const TextStyle(fontSize: 11)),
-      backgroundColor: const Color(0xFFF7F6FB),
+      backgroundColor: const Color(0xFFF1F1F1),
       side: BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
     );
