@@ -20,6 +20,9 @@ services:
     env_file: ./BackEnd/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://gocase:gocase_local@db:5432/gocase
+      FILE_STORAGE_DIR: /home/app/uploads
+    volumes:
+      - files_data:/home/app/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -33,3 +36,4 @@ services:
 
 volumes:
   postgres_data:
+  files_data:

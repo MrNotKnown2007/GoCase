@@ -8,7 +8,7 @@ WORKDIR /app/BackEnd
 COPY BackEnd/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-RUN useradd --create-home app
+RUN useradd --create-home app && install -d -m 0700 -o app -g app /home/app/uploads
 COPY BackEnd/*.py ./
 COPY database/ /app/database/
 USER app
