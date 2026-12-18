@@ -97,7 +97,32 @@ class EditorService {
     final copy = await createPage(source.workspaceId, '${source.title} (копия)', parentId: source.parentId);
     final sourceBlocks = await blocks(source.id);
     for (final block in sourceBlocks) {
-      await createBlock(copy.id, block.type, Map<String, dynamic>.from(block.content));
+      if (block.type == 'table' && block.tableId != null) {
+        final original = await table(block.tableId!);
+        final columns = List<Map<String, dynamic>>.from(original['columns'] as List);
+        final rows = List<Map<String, dynamic>>.from(original['rows'] as List);
+        final response = await _dio.post<Map<String, dynamic>>(
+          '/pages/${copy.id}/tables',
+          data: {
+            'name': original['name'],
+            'columns': columns.map((c) => {'name': c['name'], 'type': c['type'], 'options': c['options']}).toList(),
+            'row_count': rows.length,
+          },
+          options: _authorized,
+        );
+        final target = response.data!;
+        for (var r = 0; r < rows.length; r++) {
+          for (var c = 0; c < columns.length; c++) {
+            final value = (rows[r]['cells'] as Map)[columns[c]['id']];
+            if (value != null) {
+              await updateCell(target['id'] as String, target['rows'][r]['id'] as String, target['columns'][c]['id'] as String, value);
+            }
+          }
+        }
+        await updateBlock(target['block_id'] as String, Map<String, dynamic>.from(block.content));
+      } else {
+        await createBlock(copy.id, block.type, Map<String, dynamic>.from(block.content));
+      }
     }
     return copy;
   }
