@@ -28,6 +28,7 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   List<PageRecord> _pages = [];
   WorkspaceRecord? _selectedWorkspace;
   PageRecord? _openPage;
+  final Set<String> _favoriteIds = <String>{};
   bool _loading = true;
   String? _error;
 
@@ -58,11 +59,15 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
       final pages = selected == null
           ? <PageRecord>[]
           : await _api.pages(selected.id);
+      final favoritePages = await _api.favorites();
       if (!mounted) return;
       setState(() {
         _workspaces = workspaces;
         _selectedWorkspace = selected;
         _pages = pages;
+        _favoriteIds
+          ..clear()
+          ..addAll(favoritePages.map((page) => page.id));
         _loading = false;
       });
     } on DioException catch (error) {
@@ -248,6 +253,39 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
       await _api.updatePage(page.id, title: title);
       await _refreshPages(open: page);
     } on DioException catch (error) { _showError(_messageFor(error)); }
+  }
+
+  Future<void> _toggleFavorite(PageRecord page) async {
+    try {
+      if (_favoriteIds.contains(page.id)) {
+        await _api.removeFavorite(page.id);
+        setState(() => _favoriteIds.remove(page.id));
+      } else {
+        await _api.addFavorite(page.id);
+        setState(() => _favoriteIds.add(page.id));
+      }
+    } on DioException catch (error) {
+      _showError(_messageFor(error));
+    }
+  }
+
+  Future<void> _duplicatePage(PageRecord page) async {
+    try {
+      final copy = await _api.duplicatePage(page);
+      await _refreshPages(open: copy);
+    } on DioException catch (error) {
+      _showError(_messageFor(error));
+    }
+  }
+
+  Future<void> _movePageToRoot(PageRecord page) async {
+    if (page.parentId == null) return;
+    try {
+      await _api.movePage(page.id);
+      await _refreshPages();
+    } on DioException catch (error) {
+      _showError(_messageFor(error));
+    }
   }
 
   void _showError(String message) {
@@ -467,10 +505,16 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
                 if (action == 'child') _createPage(parentId: page.id);
                 if (action == 'delete') _deletePage(page);
                 if (action == 'rename') _renamePage(page);
+                if (action == 'favorite') _toggleFavorite(page);
+                if (action == 'duplicate') _duplicatePage(page);
+                if (action == 'root') _movePageToRoot(page);
               },
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'child', child: Text('Добавить подстраницу')),
                 PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+                PopupMenuItem(value: 'favorite', child: Text('Добавить в избранное')),
+                PopupMenuItem(value: 'duplicate', child: Text('Дублировать')),
+                PopupMenuItem(value: 'root', child: Text('Переместить в корень')),
                 PopupMenuItem(value: 'delete', child: Text('Удалить')),
               ],
               child: const Icon(Icons.more_horiz_rounded, size: 18),

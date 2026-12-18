@@ -70,6 +70,51 @@ class EditorService {
     await _dio.delete<void>('/pages/$pageId', options: _authorized);
   }
 
+  Future<void> movePage(String pageId, {String? parentId}) async {
+    await _dio.patch<void>(
+      '/pages/$pageId/move',
+      data: {'parent_id': parentId},
+      options: _authorized,
+    );
+  }
+
+  Future<void> addFavorite(String pageId) async {
+    await _dio.put<void>('/pages/$pageId/favorite', options: _authorized);
+  }
+
+  Future<void> removeFavorite(String pageId) async {
+    await _dio.delete<void>('/pages/$pageId/favorite', options: _authorized);
+  }
+
+  Future<List<PageRecord>> favorites() async {
+    final response = await _dio.get<List<dynamic>>('/favorites', options: _authorized);
+    return (response.data ?? const [])
+        .map((item) => PageRecord.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
+  }
+
+  Future<PageRecord> duplicatePage(PageRecord source) async {
+    final copy = await createPage(source.workspaceId, '${source.title} (копия)', parentId: source.parentId);
+    final sourceBlocks = await blocks(source.id);
+    for (final block in sourceBlocks) {
+      await createBlock(copy.id, block.type, Map<String, dynamic>.from(block.content));
+    }
+    return copy;
+  }
+
+  Future<List<Map<String, dynamic>>> invitations() async {
+    final response = await _dio.get<List<dynamic>>('/invitations', options: _authorized);
+    return (response.data ?? const []).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+  }
+
+  Future<void> acceptInvitation(String workspaceId) async {
+    await _dio.post<void>('/invitations/$workspaceId/accept', options: _authorized);
+  }
+
+  Future<void> declineInvitation(String workspaceId) async {
+    await _dio.delete<void>('/invitations/$workspaceId', options: _authorized);
+  }
+
   Future<List<BlockRecord>> blocks(String pageId) async {
     final response = await _dio.get<List<dynamic>>(
       '/pages/$pageId/blocks',
