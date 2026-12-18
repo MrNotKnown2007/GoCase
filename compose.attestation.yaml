@@ -1,0 +1,42 @@
+# Dedicated browser-test stack. Run with -p gocase-attestation.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: gocase_attestation
+      POSTGRES_USER: gocase_attestation
+      POSTGRES_PASSWORD: local_attestation_only
+    volumes:
+      - attestation_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U gocase_attestation -d gocase_attestation"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      GOCASE_ATTESTATION: "1"
+      JWT_SECRET: local-attestation-access-key-not-for-production-2026
+      JWT_REFRESH_SECRET: local-attestation-refresh-key-not-for-production-2026
+      DATABASE_URL: postgresql+asyncpg://gocase_attestation:local_attestation_only@db:5432/gocase_attestation
+      FILE_STORAGE_DIR: /home/app/uploads
+    volumes:
+      - attestation_files:/home/app/uploads
+      - ./testing/seed_attestation.py:/app/testing/seed_attestation.py:ro
+      - ./BackEnd/tests/plan_data:/app/testing/plan_data:ro
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  attestation_db:
+  attestation_files:
