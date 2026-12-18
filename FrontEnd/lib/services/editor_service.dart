@@ -65,73 +65,69 @@ class EditorService {
   }
 
   Future<void> movePage(String pageId, {String? parentId}) async {
-    await _dio.patch<void>(
+    await _auth.authorizedRequest<void>(
       '/pages/$pageId/move',
+      method: 'PATCH',
       data: {'parent_id': parentId},
-      options: _authorized,
     );
   }
 
   Future<void> addFavorite(String pageId) async {
-    await _dio.put<void>('/pages/$pageId/favorite', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/pages/$pageId/favorite',
+      method: 'PUT',
+    );
   }
 
   Future<void> removeFavorite(String pageId) async {
-    await _dio.delete<void>('/pages/$pageId/favorite', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/pages/$pageId/favorite',
+      method: 'DELETE',
+    );
   }
 
   Future<List<PageRecord>> favorites() async {
-    final response = await _dio.get<List<dynamic>>('/favorites', options: _authorized);
+    final response = await _auth.authorizedRequest<List<dynamic>>(
+      '/favorites',
+      method: 'GET',
+    );
     return (response.data ?? const [])
-        .map((item) => PageRecord.fromJson(Map<String, dynamic>.from(item as Map)))
+        .map(
+          (item) => PageRecord.fromJson(Map<String, dynamic>.from(item as Map)),
+        )
         .toList();
   }
 
   Future<PageRecord> duplicatePage(PageRecord source) async {
-    final copy = await createPage(source.workspaceId, '${source.title} (копия)', parentId: source.parentId);
-    final sourceBlocks = await blocks(source.id);
-    for (final block in sourceBlocks) {
-      if (block.type == 'table' && block.tableId != null) {
-        final original = await table(block.tableId!);
-        final columns = List<Map<String, dynamic>>.from(original['columns'] as List);
-        final rows = List<Map<String, dynamic>>.from(original['rows'] as List);
-        final response = await _dio.post<Map<String, dynamic>>(
-          '/pages/${copy.id}/tables',
-          data: {
-            'name': original['name'],
-            'columns': columns.map((c) => {'name': c['name'], 'type': c['type'], 'options': c['options']}).toList(),
-            'row_count': rows.length,
-          },
-          options: _authorized,
-        );
-        final target = response.data!;
-        for (var r = 0; r < rows.length; r++) {
-          for (var c = 0; c < columns.length; c++) {
-            final value = (rows[r]['cells'] as Map)[columns[c]['id']];
-            if (value != null) {
-              await updateCell(target['id'] as String, target['rows'][r]['id'] as String, target['columns'][c]['id'] as String, value);
-            }
-          }
-        }
-        await updateBlock(target['block_id'] as String, Map<String, dynamic>.from(block.content));
-      } else {
-        await createBlock(copy.id, block.type, Map<String, dynamic>.from(block.content));
-      }
-    }
-    return copy;
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
+      '/pages/${source.id}/duplicate',
+      method: 'POST',
+    );
+    return PageRecord.fromJson(response.data!);
   }
 
   Future<List<Map<String, dynamic>>> invitations() async {
-    final response = await _dio.get<List<dynamic>>('/invitations', options: _authorized);
-    return (response.data ?? const []).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+    final response = await _auth.authorizedRequest<List<dynamic>>(
+      '/invitations',
+      method: 'GET',
+    );
+    return (response.data ?? const [])
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
   }
 
   Future<void> acceptInvitation(String workspaceId) async {
-    await _dio.post<void>('/invitations/$workspaceId/accept', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/invitations/$workspaceId/accept',
+      method: 'POST',
+    );
   }
 
   Future<void> declineInvitation(String workspaceId) async {
-    await _dio.delete<void>('/invitations/$workspaceId', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/invitations/$workspaceId',
+      method: 'DELETE',
+    );
   }
 
   Future<List<BlockRecord>> blocks(String pageId) async {

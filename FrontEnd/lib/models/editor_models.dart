@@ -3,7 +3,7 @@ class WorkspaceRecord {
     required this.id,
     required this.name,
     this.description = '',
-    this.role = 'owner',
+    this.role = 'reader',
   });
 
   final String id;
@@ -16,7 +16,7 @@ class WorkspaceRecord {
         id: json['id'] as String,
         name: json['name'] as String,
         description: json['description'] as String? ?? '',
-        role: json['role'] as String? ?? 'owner',
+        role: json['role'] as String? ?? 'reader',
       );
 }
 
@@ -27,6 +27,8 @@ class PageRecord {
     required this.title,
     this.parentId,
     this.updatedAt,
+    this.role = 'reader',
+    this.isPrivate = false,
   });
 
   final String id;
@@ -34,6 +36,9 @@ class PageRecord {
   final String title;
   final String? parentId;
   final String? updatedAt;
+  final String role;
+  final bool isPrivate;
+  bool get canEdit => role == 'owner' || role == 'editor';
 
   factory PageRecord.fromJson(Map<String, dynamic> json) => PageRecord(
     id: json['id'] as String,
@@ -41,6 +46,8 @@ class PageRecord {
     title: json['title'] as String? ?? 'Без названия',
     parentId: json['parent_id'] as String?,
     updatedAt: json['updated_at'] as String?,
+    role: json['role'] as String? ?? 'reader',
+    isPrivate: json['is_private'] == true,
   );
 }
 
