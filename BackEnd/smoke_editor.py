@@ -40,7 +40,18 @@ def account(label):
 def main():
     call('GET', '/health')
     call('GET', '/workspaces', 401)
-    _, _, owner = account('owner')
+    owner_email, _, owner = account('owner')
+    # Verify a full JWT lifecycle against the running server (SQLite or PostgreSQL).
+    pair = call('POST', '/auth/jwt/login', body={'username': owner_email, 'password': PASSWORD}, form=True)
+    fresh = call('POST', '/auth/jwt/refresh', body={'refresh_token': pair['refresh_token']})
+    assert fresh['refresh_token'] != pair['refresh_token']
+    call('POST', '/auth/jwt/refresh', 401, body={'refresh_token': pair['refresh_token']})
+    call('GET', '/users/me', 200, fresh['access_token'])
+    call('POST', '/auth/jwt/logout', 204, fresh['access_token'])
+    call('GET', '/users/me', 401, pair['access_token'])
+    call('GET', '/users/me', 401, fresh['access_token'])
+    call('POST', '/auth/jwt/refresh', 401, body={'refresh_token': fresh['refresh_token']})
+    call('GET', '/users/me', 200, owner)  # Independent login survives logout.
     email, member_id, reader = account('reader')
     w = call('POST', '/workspaces', 201, owner, {'name': 'Smoke test'})['id']
     wp = f'/workspaces/{w}'
@@ -99,6 +110,8 @@ def main():
         call('DELETE', wp, 204, owner)
     call('GET', pp, 404, owner)
     call('GET', tp, 404, owner)
+    call('POST', '/auth/jwt/logout', 204, owner)
+    call('POST', '/auth/jwt/logout', 204, reader)
     print('All checks passed. Two test accounts remain in the local database.')
 
 

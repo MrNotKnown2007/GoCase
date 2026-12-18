@@ -1,5 +1,3 @@
-import 'package:dio/dio.dart';
-
 import '../models/editor_models.dart';
 import 'api_service.dart';
 
@@ -8,10 +6,6 @@ class EditorService {
   static final EditorService instance = EditorService._();
 
   ApiService get _auth => ApiService.instance;
-  Dio get _dio => _auth.editorClient;
-
-  Options get _authorized =>
-      Options(headers: {'Authorization': 'Bearer ${_auth.accessToken ?? ''}'});
 
   Future<List<WorkspaceRecord>> workspaces() async {
     return _auth.getWorkspaces();
@@ -33,9 +27,9 @@ class EditorService {
       _auth.getWorkspaceMembers(workspaceId);
 
   Future<List<PageRecord>> pages(String workspaceId) async {
-    final response = await _dio.get<List<dynamic>>(
+    final response = await _auth.authorizedRequest<List<dynamic>>(
       '/workspaces/$workspaceId/pages',
-      options: _authorized,
+      method: 'GET',
     );
     return (response.data ?? const [])
         .map(
@@ -49,25 +43,25 @@ class EditorService {
     String title, {
     String? parentId,
   }) async {
-    final response = await _dio.post<Map<String, dynamic>>(
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
       '/workspaces/$workspaceId/pages',
+      method: 'POST',
       data: {'title': title, 'parent_id': parentId},
-      options: _authorized,
     );
     return PageRecord.fromJson(response.data!);
   }
 
   Future<PageRecord> updatePage(String pageId, {String? title}) async {
-    final response = await _dio.patch<Map<String, dynamic>>(
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
       '/pages/$pageId',
+      method: 'PATCH',
       data: {'title': title},
-      options: _authorized,
     );
     return PageRecord.fromJson(response.data!);
   }
 
   Future<void> deletePage(String pageId) async {
-    await _dio.delete<void>('/pages/$pageId', options: _authorized);
+    await _auth.authorizedRequest<void>('/pages/$pageId', method: 'DELETE');
   }
 
   Future<void> movePage(String pageId, {String? parentId}) async {
@@ -141,9 +135,9 @@ class EditorService {
   }
 
   Future<List<BlockRecord>> blocks(String pageId) async {
-    final response = await _dio.get<List<dynamic>>(
+    final response = await _auth.authorizedRequest<List<dynamic>>(
       '/pages/$pageId/blocks',
-      options: _authorized,
+      method: 'GET',
     );
     return (response.data ?? const [])
         .map(
@@ -158,37 +152,38 @@ class EditorService {
     String type,
     Map<String, dynamic> content,
   ) async {
-    final response = await _dio.post<Map<String, dynamic>>(
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
       '/pages/$pageId/blocks',
+      method: 'POST',
       data: {'type': type, 'content': content},
-      options: _authorized,
     );
     return BlockRecord.fromJson(response.data!);
   }
 
   Future<void> updateBlock(String blockId, Map<String, dynamic> content) async {
-    await _dio.patch<void>(
+    await _auth.authorizedRequest<void>(
       '/blocks/$blockId',
+      method: 'PATCH',
       data: {'content': content},
-      options: _authorized,
     );
   }
 
   Future<void> deleteBlock(String blockId) async {
-    await _dio.delete<void>('/blocks/$blockId', options: _authorized);
+    await _auth.authorizedRequest<void>('/blocks/$blockId', method: 'DELETE');
   }
 
   Future<void> reorderBlocks(String pageId, List<String> blockIds) async {
-    await _dio.put<void>(
+    await _auth.authorizedRequest<void>(
       '/pages/$pageId/blocks/order',
+      method: 'PUT',
       data: {'block_ids': blockIds},
-      options: _authorized,
     );
   }
 
   Future<Map<String, dynamic>> createTable(String pageId, String name) async {
-    final response = await _dio.post<Map<String, dynamic>>(
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
       '/pages/$pageId/tables',
+      method: 'POST',
       data: {
         'name': name,
         'columns': [
@@ -202,15 +197,14 @@ class EditorService {
         ],
         'row_count': 3,
       },
-      options: _authorized,
     );
     return response.data!;
   }
 
   Future<Map<String, dynamic>> table(String tableId) async {
-    final response = await _dio.get<Map<String, dynamic>>(
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
       '/tables/$tableId',
-      options: _authorized,
+      method: 'GET',
     );
     return response.data!;
   }
@@ -221,42 +215,63 @@ class EditorService {
     String columnId,
     dynamic value,
   ) async {
-    await _dio.put<void>(
+    await _auth.authorizedRequest<void>(
       '/tables/$tableId/rows/$rowId/cells/$columnId',
+      method: 'PUT',
       data: {'value': value},
-      options: _authorized,
     );
   }
 
   Future<void> addTableRow(String tableId) async {
-    await _dio.post<void>('/tables/$tableId/rows', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/tables/$tableId/rows',
+      method: 'POST',
+    );
   }
 
   Future<void> addTableColumn(String tableId, String name) async {
-    await _dio.post<void>(
+    await _auth.authorizedRequest<void>(
       '/tables/$tableId/columns',
+      method: 'POST',
       data: {'name': name, 'type': 'text'},
-      options: _authorized,
     );
   }
 
   Future<void> renameTable(String tableId, String name) async {
-    await _dio.patch<void>('/tables/$tableId', data: {'name': name}, options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/tables/$tableId',
+      method: 'PATCH',
+      data: {'name': name},
+    );
   }
 
   Future<void> deleteTable(String tableId) async {
-    await _dio.delete<void>('/tables/$tableId', options: _authorized);
+    await _auth.authorizedRequest<void>('/tables/$tableId', method: 'DELETE');
   }
 
-  Future<void> renameColumn(String tableId, String columnId, String name) async {
-    await _dio.patch<void>('/tables/$tableId/columns/$columnId', data: {'name': name}, options: _authorized);
+  Future<void> renameColumn(
+    String tableId,
+    String columnId,
+    String name,
+  ) async {
+    await _auth.authorizedRequest<void>(
+      '/tables/$tableId/columns/$columnId',
+      method: 'PATCH',
+      data: {'name': name},
+    );
   }
 
   Future<void> deleteColumn(String tableId, String columnId) async {
-    await _dio.delete<void>('/tables/$tableId/columns/$columnId', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/tables/$tableId/columns/$columnId',
+      method: 'DELETE',
+    );
   }
 
   Future<void> deleteTableRow(String tableId, String rowId) async {
-    await _dio.delete<void>('/tables/$tableId/rows/$rowId', options: _authorized);
+    await _auth.authorizedRequest<void>(
+      '/tables/$tableId/rows/$rowId',
+      method: 'DELETE',
+    );
   }
 }

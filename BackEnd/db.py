@@ -1,12 +1,13 @@
 
 from os import getenv
+from uuid import UUID, uuid4
 from pathlib import Path
 from typing import AsyncGenerator
 
 from dotenv import load_dotenv
 from fastapi import Depends
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyUserDatabase
-from sqlalchemy import event, inspect
+from sqlalchemy import BigInteger, ForeignKey, String, Uuid, event, inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -26,6 +27,15 @@ class Base(DeclarativeBase):
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
     full_name: Mapped[str | None] = mapped_column(nullable=True)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), index=True)
+    refresh_hash: Mapped[str] = mapped_column(String(64))
+    password_marker: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
 engine = create_async_engine(DATABASE_URL)
@@ -49,6 +59,29 @@ async_session_maker = async_sessionmaker(
 
 async def create_db_and_tables():
     async with engine.begin() as conn:
+        # SQLite is a local development fallback, not the Alembic production DB.
+        # Upgrade an existing local pages table without discarding user data.
+        if engine.dialect.name == "sqlite":
+            pages_columns = await conn.run_sync(
+                lambda c: {x["name"] for x in inspect(c).get_columns("pages")}
+                if inspect(c).has_table("pages") else set()
+            )
+            if pages_columns:
+                if "deleted_at" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN deleted_at DATETIME")
+                if "deletion_batch_id" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN deletion_batch_id CHAR(32)")
+                if "is_private" not in pages_columns:
+                    await conn.exec_driver_sql("ALTER TABLE pages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0")
+                await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_pages_workspace_deleted_at ON pages (workspace_id, deleted_at)")
+                await conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_pages_deletion_batch_id ON pages (deletion_batch_id)")
+            table_columns = await conn.run_sync(
+                lambda c: {x["name"] for x in inspect(c).get_columns("page_tables")}
+                if inspect(c).has_table("page_tables") else set()
+            )
+            if table_columns and "appearance" not in table_columns:
+                await conn.exec_driver_sql("ALTER TABLE page_tables ADD COLUMN appearance JSON NOT NULL DEFAULT '{}'")
+
         await conn.run_sync(Base.metadata.create_all)
 
         user_columns = await conn.run_sync(
