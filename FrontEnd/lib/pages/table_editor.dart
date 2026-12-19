@@ -100,22 +100,19 @@ class _TableEditorState extends State<TableEditor> {
       : null;
   Future<void> _editCell(Map row, Map column) async {
     if (!widget.writable || _busy) return;
-    final result = await showDialog<({dynamic value})>(
+    final saved = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _CellDialog(
         column: column,
         value: (row['cells'] as Map)[column['id']],
+        onSave: (value) =>
+            _api.updateCell(widget.tableId, row['id'], column['id'], value),
       ),
     );
-    if (result != null) {
-      await _run(
-        () => _api.updateCell(
-          widget.tableId,
-          row['id'],
-          column['id'],
-          result.value,
-        ),
-      );
+    if (saved == true && mounted) {
+      await _load();
+      if (mounted) widget.onChanged();
     }
   }
 
@@ -416,7 +413,12 @@ class _ColumnDialogState extends State<_ColumnDialog> {
 }
 
 class _CellDialog extends StatefulWidget {
-  const _CellDialog({required this.column, required this.value});
+  const _CellDialog({
+    required this.column,
+    required this.value,
+    required this.onSave,
+  });
+  final Future<void> Function(dynamic value) onSave;
   final Map column;
   final dynamic value;
   @override
@@ -428,6 +430,7 @@ class _CellDialogState extends State<_CellDialog> {
     text: widget.value?.toString() ?? '',
   );
   String? _error;
+  bool _saving = false;
   @override
   void dispose() {
     _text.dispose();
@@ -445,80 +448,110 @@ class _CellDialogState extends State<_CellDialog> {
         return;
       }
     }
-    Navigator.pop(context, (value: value));
+    _submit(value);
+  }
+
+  Future<void> _submit(dynamic value) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(value);
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Не удалось сохранить ячейку. Повторите попытку.';
+      });
+    }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.column['name']),
-    content: SizedBox(
-      width: 350,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (widget.column['type'] == 'select')
-            DropdownButton<String>(
-              isExpanded: true,
-              value: (widget.column['options'] as List).contains(_text.text)
-                  ? _text.text
-                  : null,
-              hint: const Text('Выберите значение'),
-              items: [
-                for (final option in widget.column['options'])
-                  DropdownMenuItem(
-                    value: option as String,
-                    child: Text(option),
-                  ),
-              ],
-              onChanged: (v) => setState(() => _text.text = v!),
-            )
-          else if (widget.column['type'] == 'date')
-            OutlinedButton.icon(
-              icon: const Icon(Icons.calendar_today),
-              label: Text(_text.text.isEmpty ? 'Выбрать дату' : _text.text),
-              onPressed: () async {
-                final date = await showDatePicker(
-                  context: context,
-                  initialDate: DateTime.tryParse(_text.text) ?? DateTime.now(),
-                  firstDate: DateTime(1),
-                  lastDate: DateTime(9999, 12, 31),
-                );
-                if (date != null && mounted) {
-                  setState(
-                    () => _text.text =
-                        '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
-                  );
-                }
-              },
-            )
-          else
-            TextField(
-              controller: _text,
-              autofocus: true,
-              keyboardType: widget.column['type'] == 'number'
-                  ? const TextInputType.numberWithOptions(
-                      decimal: true,
-                      signed: true,
-                    )
-                  : TextInputType.text,
-              onSubmitted: (_) => _save(),
-            ),
-          if (_error != null)
-            Text(_error!, style: const TextStyle(color: Colors.red)),
-        ],
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      scrollable: true,
+      title: Text(widget.column['name']),
+      content: AbsorbPointer(
+        absorbing: _saving,
+        child: SizedBox(
+          width: 350,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.column['type'] == 'select')
+                DropdownButton<String>(
+                  isExpanded: true,
+                  value: (widget.column['options'] as List).contains(_text.text)
+                      ? _text.text
+                      : null,
+                  hint: const Text('Выберите значение'),
+                  items: [
+                    for (final option in widget.column['options'])
+                      DropdownMenuItem(
+                        value: option as String,
+                        child: Text(option),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => _text.text = v!),
+                )
+              else if (widget.column['type'] == 'date')
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.calendar_today),
+                  label: Text(_text.text.isEmpty ? 'Выбрать дату' : _text.text),
+                  onPressed: () async {
+                    final date = await showDatePicker(
+                      context: context,
+                      initialDate:
+                          DateTime.tryParse(_text.text) ?? DateTime.now(),
+                      firstDate: DateTime(1),
+                      lastDate: DateTime(9999, 12, 31),
+                    );
+                    if (date != null && mounted) {
+                      setState(
+                        () => _text.text =
+                            '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
+                      );
+                    }
+                  },
+                )
+              else
+                TextField(
+                  controller: _text,
+                  autofocus: true,
+                  readOnly: _saving,
+                  keyboardType: widget.column['type'] == 'number'
+                      ? const TextInputType.numberWithOptions(
+                          decimal: true,
+                          signed: true,
+                        )
+                      : TextInputType.text,
+                  onSubmitted: (_) => _save(),
+                ),
+              if (_error != null)
+                Text(_error!, style: const TextStyle(color: Colors.red)),
+            ],
+          ),
+        ),
       ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        TextButton(
+          onPressed: _saving ? null : () => _submit(null),
+          child: const Text('Очистить'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
-      ),
-      TextButton(
-        onPressed: () => Navigator.pop(context, (value: null)),
-        child: const Text('Очистить'),
-      ),
-      FilledButton(onPressed: _save, child: const Text('Сохранить')),
-    ],
   );
 }
 

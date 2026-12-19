@@ -16,11 +16,11 @@ class PageEditorPage extends StatefulWidget {
     super.key,
     required this.page,
     required this.onBack,
-    required this.onDeleted,
+    required this.onDeleteRequested,
     this.onChanged,
   });
   final PageRecord page;
-  final VoidCallback onBack, onDeleted;
+  final VoidCallback onBack, onDeleteRequested;
   final ValueChanged<PageRecord>? onChanged;
   @override
   State<PageEditorPage> createState() => PageEditorState();
@@ -35,6 +35,7 @@ class PageEditorState extends State<PageEditorPage> {
   Timer? _timer;
   Future<void>? _saving;
   bool _loading = true, _working = false;
+  bool _disposing = false;
   String _status = 'Загрузка…';
   String? _error;
   bool get writable => widget.page.canEdit;
@@ -60,6 +61,7 @@ class PageEditorState extends State<PageEditorPage> {
 
   @override
   void dispose() {
+    _disposing = true;
     _timer?.cancel();
     // The queued request owns copied data; it can finish after this editor closes.
     _flush();
@@ -68,7 +70,7 @@ class PageEditorState extends State<PageEditorPage> {
   }
 
   void _update(VoidCallback fn) {
-    if (mounted) setState(fn);
+    if (mounted && !_disposing) setState(fn);
   }
 
   Future<void> _load() async {
@@ -513,18 +515,9 @@ class PageEditorState extends State<PageEditorPage> {
               if (writable)
                 PopupMenuButton<String>(
                   tooltip: 'Страница',
-                  onSelected: (a) async {
-                    if (a == 'delete' &&
-                        await confirm(
-                          context,
-                          'В корзину?',
-                          'Страница будет доступна для восстановления в корзине.',
-                        )) {
-                      await _run(() async {
-                        await _api.deletePage(widget.page.id);
-                        widget.onDeleted();
-                      });
-                    }
+                  enabled: !_working,
+                  onSelected: (action) {
+                    if (action == 'delete') widget.onDeleteRequested();
                   },
                   itemBuilder: (_) => const [
                     PopupMenuItem(
