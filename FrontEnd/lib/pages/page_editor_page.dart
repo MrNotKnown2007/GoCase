@@ -1,1202 +1,673 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 import '../models/editor_models.dart';
 import '../services/editor_service.dart';
+import '../services/document_api.dart';
+import '../services/browser_files.dart' as browser;
+import '../widgets/editor_dialogs.dart';
 import '../widgets/audio_player.dart';
+import 'table_editor.dart';
+import 'file_preview.dart';
 
 class PageEditorPage extends StatefulWidget {
   const PageEditorPage({
     super.key,
     required this.page,
     required this.onBack,
-    required this.onDeleted,
+    required this.onDeleteRequested,
+    this.onChanged,
   });
-
   final PageRecord page;
-  final VoidCallback onBack;
-  final VoidCallback onDeleted;
-
+  final VoidCallback onBack, onDeleteRequested;
+  final ValueChanged<PageRecord>? onChanged;
   @override
-  State<PageEditorPage> createState() => _PageEditorPageState();
+  State<PageEditorPage> createState() => PageEditorState();
 }
 
-class _PageEditorPageState extends State<PageEditorPage> {
+class PageEditorState extends State<PageEditorPage> {
   final _api = EditorService.instance;
   final _title = TextEditingController();
-  Timer? _titleTimer;
   List<BlockRecord> _blocks = [];
-  bool _loading = true;
-  bool _savingTitle = false;
-  String? _saveMessage;
+  final Map<String, Map<String, dynamic>> _pending = {};
+  String? _pendingTitle;
+  Timer? _timer;
+  Future<void>? _saving;
+  bool _loading = true, _working = false;
+  bool _disposing = false;
+  String _status = 'Загрузка…';
+  String? _error;
+  bool get writable => widget.page.canEdit;
+  Future<bool> saveBeforeClose() async {
+    await _flush();
+    return _pending.isEmpty && _pendingTitle == null && !_working;
+  }
 
   @override
   void initState() {
     super.initState();
     _title.text = widget.page.title;
-    _loadBlocks();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant PageEditorPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page.title != widget.page.title && _pendingTitle == null) {
+      _title.text = widget.page.title;
+    }
   }
 
   @override
   void dispose() {
-    _titleTimer?.cancel();
+    _disposing = true;
+    _timer?.cancel();
+    // The queued request owns copied data; it can finish after this editor closes.
+    _flush();
     _title.dispose();
     super.dispose();
   }
 
-  Future<void> _loadBlocks() async {
-    setState(() => _loading = true);
-    try {
-      final blocks = await _api.blocks(widget.page.id);
-      if (!mounted) return;
-      setState(() {
-        _blocks = blocks;
-        _loading = false;
-        _saveMessage = 'Сохранено';
-      });
-    } on DioException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _saveMessage = _errorMessage(error);
-      });
-    }
-  }
-
-  void _titleChanged(String value) {
-    _titleTimer?.cancel();
-    setState(() {
-      _savingTitle = true;
-      _saveMessage = 'Сохранение…';
-    });
-    _titleTimer = Timer(const Duration(milliseconds: 600), () async {
-      final trimmed = value.trim();
-      if (trimmed.isEmpty) {
-        if (mounted) setState(() => _savingTitle = false);
-        return;
-      }
-      try {
-        await _api.updatePage(widget.page.id, title: trimmed);
-        if (!mounted) return;
-        setState(() {
-          _savingTitle = false;
-          _saveMessage = 'Сохранено';
-        });
-      } on DioException catch (error) {
-        if (!mounted) return;
-        setState(() {
-          _savingTitle = false;
-          _saveMessage = _errorMessage(error);
-        });
-      }
-    });
-  }
-
-  Future<void> _addBlock(String type) async {
-    if (type == 'table') {
-      final name = await _askTableName();
-      if (name == null) return;
-      try {
-        await _api.createTable(widget.page.id, name);
-        await _loadBlocks();
-      } on DioException catch (error) {
-        _notice(_errorMessage(error));
-      }
-      return;
-    }
-    final initial = switch (type) {
-      'text' => <String, dynamic>{'text': ''},
-      'heading' => <String, dynamic>{'text': ''},
-      'list' => <String, dynamic>{'text': ''},
-      'quote' => <String, dynamic>{'text': ''},
-      'code' => <String, dynamic>{'code': ''},
-      'image' => <String, dynamic>{'url': ''},
-      'audio' => <String, dynamic>{'url': ''},
-      'video' => <String, dynamic>{'url': ''},
-      'file' => <String, dynamic>{'url': '', 'name': ''},
-      'link' => <String, dynamic>{'url': '', 'label': ''},
-      'bookmark' => <String, dynamic>{'url': '', 'label': ''},
-      'subpage' => <String, dynamic>{'title': 'Подстраница'},
-      _ => <String, dynamic>{},
-    };
-    try {
-      final block = await _api.createBlock(widget.page.id, type, initial);
-      if (!mounted) return;
-      setState(() {
-        _blocks = [..._blocks, block];
-        _saveMessage = 'Сохранено';
-      });
-    } on DioException catch (error) {
-      _notice(_errorMessage(error));
-    }
-  }
-
-  Future<String?> _askTableName() async {
-    final controller = TextEditingController(text: 'Новая таблица');
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Добавить таблицу'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 200,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Создать'),
-          ),
-        ],
-      ),
-    );
-    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
-    if (name == null || name.trim().isEmpty) return null;
-    return name.trim();
-  }
-
-  Future<void> _chooseBlock() async {
-    final type = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const ListTile(
-              title: Text(
-                'Добавить блок',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-            _blockChoice(context, 'text', 'Текст', Icons.notes_rounded),
-            _blockChoice(context, 'heading', 'Заголовок', Icons.title_rounded),
-            _blockChoice(
-              context,
-              'list',
-              'Список',
-              Icons.format_list_bulleted_rounded,
-            ),
-            _blockChoice(
-              context,
-              'quote',
-              'Цитата',
-              Icons.format_quote_rounded,
-            ),
-            _blockChoice(
-              context,
-              'table',
-              'Таблица',
-              Icons.table_chart_outlined,
-            ),
-            _blockChoice(
-              context,
-              'image',
-              'Изображение по ссылке',
-              Icons.image_outlined,
-            ),
-            _blockChoice(
-              context,
-              'audio',
-              'Аудио по ссылке',
-              Icons.music_note_rounded,
-            ),
-            _blockChoice(
-              context,
-              'video',
-              'Видео по ссылке',
-              Icons.videocam_outlined,
-            ),
-            _blockChoice(
-              context,
-              'file',
-              'Файл или ссылка',
-              Icons.attach_file_rounded,
-            ),
-            _blockChoice(context, 'code', 'Код', Icons.code_rounded),
-            _blockChoice(
-              context,
-              'divider',
-              'Разделитель',
-              Icons.horizontal_rule_rounded,
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-      ),
-    );
-    if (type != null) await _addBlock(type);
-  }
-
-  Widget _blockChoice(
-    BuildContext context,
-    String type,
-    String label,
-    IconData icon,
-  ) => ListTile(
-    leading: Icon(icon),
-    title: Text(label),
-    onTap: () => Navigator.pop(context, type),
-  );
-
-  Future<void> _saveBlock(
-    BlockRecord block,
-    Map<String, dynamic> content,
-  ) async {
-    setState(() => _saveMessage = 'Сохранение…');
-    try {
-      await _api.updateBlock(block.id, content);
-      if (!mounted) return;
-      setState(() => _saveMessage = 'Сохранено');
-    } on DioException catch (error) {
-      if (mounted) {
-        setState(() => _saveMessage = _errorMessage(error));
-        _notice(_errorMessage(error));
-      }
-    }
-  }
-
-  Future<void> _deleteBlock(BlockRecord block) async {
-    try {
-      await _api.deleteBlock(block.id);
-      if (!mounted) return;
-      setState(() {
-        _blocks.removeWhere((item) => item.id == block.id);
-        _saveMessage = 'Сохранено';
-      });
-    } on DioException catch (error) {
-      _notice(_errorMessage(error));
-    }
-  }
-
-  Future<void> _duplicateBlock(BlockRecord block) async {
-    try {
-      final copy = await _api.createBlock(
-        widget.page.id,
-        block.type,
-        Map<String, dynamic>.from(block.content),
-      );
-      if (!mounted) return;
-      setState(() => _blocks = [..._blocks, copy]);
-    } on DioException catch (error) {
-      _notice(_errorMessage(error));
-    }
-  }
-
-  Future<void> _reorder(int oldIndex, int newIndex) async {
-    if (newIndex > oldIndex) newIndex--;
-    final reordered = List<BlockRecord>.from(_blocks);
-    final block = reordered.removeAt(oldIndex);
-    reordered.insert(newIndex, block);
-    setState(() {
-      _blocks = reordered;
-      _saveMessage = 'Сохранение порядка…';
-    });
-    try {
-      await _api.reorderBlocks(
-        widget.page.id,
-        reordered.map((b) => b.id).toList(),
-      );
-      if (mounted) setState(() => _saveMessage = 'Сохранено');
-    } on DioException catch (error) {
-      if (!mounted) return;
-      await _loadBlocks();
-      _notice(_errorMessage(error));
-    }
-  }
-
-  Future<void> _moveBlockToColumn(BlockRecord block, int column) async {
-    final updated = {...block.content, 'column': column};
-    setState(() {
-      _blocks = _blocks
-          .map((item) => item.id == block.id ? item.copyWith(content: updated) : item)
-          .toList();
-      _saveMessage = 'Сохранение расположения…';
-    });
-    try {
-      await _api.updateBlock(block.id, updated);
-      if (mounted) setState(() => _saveMessage = 'Сохранено');
-    } on DioException catch (error) {
-      if (mounted) {
-        await _loadBlocks();
-        _notice(_errorMessage(error));
-      }
-    }
-  }
-
-  Future<void> _deletePage() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Удалить страницу?'),
-        content: Text('«${widget.page.title}» и её блоки будут удалены.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    try {
-      await _api.deletePage(widget.page.id);
-      widget.onDeleted();
-    } on DioException catch (error) {
-      _notice(_errorMessage(error));
-    }
-  }
-
-  void _notice(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  String _errorMessage(DioException error) {
-    final status = error.response?.statusCode;
-    if (status == 401) return 'Сессия истекла. Войдите снова.';
-    if (status == 403) return 'У вас нет права редактировать эту страницу.';
-    if (error.response == null)
-      return 'Сервер недоступен. Изменение не сохранено.';
-    return 'Не удалось сохранить изменение ($status)';
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Container(
-        height: 54,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(bottom: BorderSide(color: Color(0xFFE9E9EB))),
-        ),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: 'К страницам',
-              onPressed: widget.onBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-            ),
-            const Text(
-              'Страница',
-              style: TextStyle(color: Color(0xFF77777C), fontSize: 13),
-            ),
-            const Spacer(),
-            Text(
-              _saveMessage ?? 'Сохранено',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF77777C)),
-            ),
-            const SizedBox(width: 8),
-            IconButton(
-              tooltip: 'Удалить страницу',
-              onPressed: _deletePage,
-              icon: const Icon(Icons.more_horiz_rounded),
-            ),
-          ],
-        ),
-      ),
-      Expanded(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 850),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(32, 32, 32, 18),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TextField(
-                          controller: _title,
-                          onChanged: _titleChanged,
-                          style: const TextStyle(
-                            fontSize: 34,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -.8,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                            hintText: 'Без названия',
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            FilledButton.tonalIcon(
-                              onPressed: _chooseBlock,
-                              icon: const Icon(Icons.add_rounded, size: 18),
-                              label: const Text('Добавить блок'),
-                            ),
-                            const SizedBox(width: 10),
-                            const Text(
-                              'Перетаскивайте блоки между колонками за ⋮⋮',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Color(0xFF88888C),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        Expanded(
-                          child: _blocks.isEmpty
-                              ? _EmptyPage(onAdd: _chooseBlock)
-                              : _NotionColumns(
-                                  blocks: _blocks,
-                                  onMove: _moveBlockToColumn,
-                                  onSave: _saveBlock,
-                                  onDelete: _deleteBlock,
-                                  onDuplicate: _duplicateBlock,
-                                  onTableChanged: _loadBlocks,
-                                ),
-                        ),
-                        if (_savingTitle)
-                          const LinearProgressIndicator(minHeight: 2),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-      ),
-    ],
-  );
-}
-
-class _NotionColumns extends StatelessWidget {
-  const _NotionColumns({
-    required this.blocks,
-    required this.onMove,
-    required this.onSave,
-    required this.onDelete,
-    required this.onDuplicate,
-    required this.onTableChanged,
-  });
-
-  final List<BlockRecord> blocks;
-  final Future<void> Function(BlockRecord, int) onMove;
-  final Future<void> Function(BlockRecord, Map<String, dynamic>) onSave;
-  final Future<void> Function(BlockRecord) onDelete;
-  final Future<void> Function(BlockRecord) onDuplicate;
-  final Future<void> Function() onTableChanged;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final count = constraints.maxWidth >= 760 ? 2 : 1;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var column = 0; column < count; column++) ...[
-            if (column > 0) const SizedBox(width: 14),
-            Expanded(child: _column(context, column)),
-          ],
-        ],
-      );
-    },
-  );
-
-  Widget _column(BuildContext context, int column) {
-    final columnBlocks = blocks
-        .where(
-          (block) =>
-              ((block.content['column'] as num?)?.toInt() ?? 0) == column,
-        )
-        .toList();
-    return DragTarget<BlockRecord>(
-      onWillAcceptWithDetails: (_) => true,
-      onAcceptWithDetails: (details) => onMove(details.data, column),
-      builder: (context, candidates, _) => AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: candidates.isNotEmpty
-              ? const Color(0xFFEDE9FE)
-              : const Color(0xFFF7F7F8),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: candidates.isNotEmpty
-                ? const Color(0xFF6950B5)
-                : const Color(0xFFE5E5E7),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(5, 2, 5, 8),
-              child: Text(
-                column == 0 ? 'Основная колонка' : 'Колонка справа',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF88888C)),
-              ),
-            ),
-            for (final block in columnBlocks)
-              Draggable<BlockRecord>(
-                data: block,
-                maxSimultaneousDrags: 1,
-                dragAnchorStrategy: pointerDragAnchorStrategy,
-                feedback: Material(
-                  color: Colors.transparent,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 360),
-                    child: Opacity(opacity: .85, child: _BlockPreview(block: block)),
-                  ),
-                ),
-                childWhenDragging: Opacity(
-                  opacity: .25,
-                  child: _BlockRow(
-                    block: block,
-                    index: 0,
-                    onSave: (content) => onSave(block, content),
-                    onDelete: () => onDelete(block),
-                    onDuplicate: block.type == 'table' ? null : () => onDuplicate(block),
-                    onTableChanged: onTableChanged,
-                  ),
-                ),
-                child: _BlockRow(
-                  block: block,
-                  index: 0,
-                  onSave: (content) => onSave(block, content),
-                  onDelete: () => onDelete(block),
-                  onDuplicate: block.type == 'table' ? null : () => onDuplicate(block),
-                  onTableChanged: onTableChanged,
-                ),
-              ),
-            if (columnBlocks.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 22),
-                child: Center(child: Text('Перетащите блок сюда', style: TextStyle(color: Color(0xFF99999D)))),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BlockPreview extends StatelessWidget {
-  const _BlockPreview({required this.block});
-  final BlockRecord block;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), boxShadow: const [BoxShadow(blurRadius: 12, color: Color(0x33000000))]),
-    child: Text(
-      block.content.isEmpty ? block.type : block.content.values.first.toString(),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-    ),
-  );
-}
-
-class _EmptyPage extends StatelessWidget {
-  const _EmptyPage({required this.onAdd});
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.note_add_outlined, size: 40, color: Color(0xFF99999D)),
-        const SizedBox(height: 10),
-        const Text(
-          'Начните с первого блока',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 8),
-        const Text('Добавляйте текст, таблицы и медиа на это полотно.'),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('Выбрать блок'),
-        ),
-      ],
-    ),
-  );
-}
-
-class _BlockRow extends StatelessWidget {
-  const _BlockRow({
-    super.key,
-    required this.block,
-    required this.index,
-    required this.onSave,
-    required this.onDelete,
-    required this.onDuplicate,
-    required this.onTableChanged,
-  });
-
-  final BlockRecord block;
-  final int index;
-  final ValueChanged<Map<String, dynamic>> onSave;
-  final VoidCallback onDelete;
-  final VoidCallback? onDuplicate;
-  final VoidCallback onTableChanged;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 5),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Tooltip(
-          message: 'Перетащить блок',
-          child: MouseRegion(
-            cursor: SystemMouseCursors.grab,
-            child: Container(
-              width: 30,
-              height: 42,
-              alignment: Alignment.topCenter,
-              padding: const EdgeInsets.only(top: 13, right: 5),
-              child: const Icon(
-                Icons.drag_indicator_rounded,
-                color: Color(0xFFB2B2B5),
-                size: 21,
-              ),
-            ),
-          ),
-        ),
-        Expanded(child: _blockContent(context)),
-        PopupMenuButton<String>(
-          tooltip: 'Действия блока',
-          onSelected: (value) {
-            if (value == 'delete') onDelete();
-            if (value == 'duplicate') onDuplicate?.call();
-          },
-          itemBuilder: (_) => [
-            if (onDuplicate != null)
-              const PopupMenuItem(
-                value: 'duplicate',
-                child: Text('Дублировать'),
-              ),
-            const PopupMenuItem(value: 'delete', child: Text('Удалить')),
-          ],
-          child: const Padding(
-            padding: EdgeInsets.only(top: 13, left: 3),
-            child: Icon(
-              Icons.more_horiz_rounded,
-              size: 19,
-              color: Color(0xFF99999D),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-
-  Widget _blockContent(BuildContext context) {
-    if (block.type == 'divider') {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 15),
-        child: Divider(height: 1),
-      );
-    }
-    if (block.type == 'table' && block.tableId != null) {
-      return _TableBlock(tableId: block.tableId!, onChanged: onTableChanged);
-    }
-    return _EditableBlock(block: block, onSave: onSave);
-  }
-}
-
-class _EditableBlock extends StatefulWidget {
-  const _EditableBlock({required this.block, required this.onSave});
-  final BlockRecord block;
-  final ValueChanged<Map<String, dynamic>> onSave;
-
-  @override
-  State<_EditableBlock> createState() => _EditableBlockState();
-}
-
-class _EditableBlockState extends State<_EditableBlock> {
-  late final TextEditingController _controller;
-  Timer? _timer;
-
-  String get _field => widget.block.type == 'code'
-      ? 'code'
-      : (widget.block.type == 'image' ||
-            widget.block.type == 'audio' ||
-            widget.block.type == 'video' ||
-            widget.block.type == 'file' ||
-            widget.block.type == 'link' ||
-            widget.block.type == 'bookmark')
-      ? 'url'
-      : widget.block.type == 'subpage'
-      ? 'title'
-      : 'text';
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(
-      text: widget.block.content[_field]?.toString() ?? '',
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _EditableBlock oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.block.id != widget.block.id) {
-      _controller.text = widget.block.content[_field]?.toString() ?? '';
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _changed(String value) {
-    _timer?.cancel();
-    _timer = Timer(const Duration(milliseconds: 650), () {
-      if (!mounted) return;
-      widget.onSave({...widget.block.content, _field: value});
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final type = widget.block.type;
-    final isHeading = type == 'heading';
-    final isCode = type == 'code';
-    final isQuote = type == 'quote';
-    final isList = type == 'list';
-    final url = _controller.text.trim();
-    final parsed = Uri.tryParse(url);
-    final hasUrl =
-        parsed != null && (parsed.scheme == 'http' || parsed.scheme == 'https');
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (type == 'image' && hasUrl) ...[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.network(
-              url,
-              height: 260,
-              fit: BoxFit.contain,
-              alignment: Alignment.centerLeft,
-              errorBuilder: (_, __, ___) => const _MediaHint(
-                text: 'Изображение по этой ссылке недоступно',
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (type == 'audio' && hasUrl)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: EmbeddedAudioPlayer(url: url, id: widget.block.id),
-          )
-        else if (type == 'audio' ||
-            type == 'video' ||
-            type == 'file' ||
-            type == 'link' ||
-            type == 'bookmark')
-          _MediaHint(
-            text: type == 'audio'
-                ? 'Аудиофайл'
-                : type == 'video'
-                ? 'Видео'
-                : type == 'image'
-                ? 'Изображение'
-                : 'Ссылка на материал',
-            url: hasUrl ? url : null,
-            icon: type == 'audio'
-                ? Icons.music_note_rounded
-                : type == 'video'
-                ? Icons.play_circle_outline_rounded
-                : Icons.open_in_new_rounded,
-          ),
-        TextField(
-          controller: _controller,
-          onChanged: _changed,
-          minLines: isHeading
-              ? 1
-              : (type == 'image' ||
-                    type == 'audio' ||
-                    type == 'video' ||
-                    type == 'file' ||
-                    type == 'link' ||
-                    type == 'bookmark')
-              ? 1
-              : 2,
-          maxLines: isHeading
-              ? 2
-              : (type == 'image' ||
-                    type == 'audio' ||
-                    type == 'video' ||
-                    type == 'file' ||
-                    type == 'link' ||
-                    type == 'bookmark')
-              ? 1
-              : 7,
-          style: TextStyle(
-            fontSize: isHeading
-                ? 23
-                : isCode
-                ? 13
-                : 15,
-            fontWeight: isHeading ? FontWeight.w700 : FontWeight.normal,
-            height: isCode ? 1.5 : 1.6,
-            fontFamily: isCode ? 'monospace' : null,
-            color: const Color(0xFF252527),
-          ),
-          decoration: InputDecoration(
-            border: InputBorder.none,
-            isDense: true,
-            contentPadding: EdgeInsets.symmetric(
-              vertical: isHeading ? 8 : 10,
-              horizontal: isQuote ? 14 : 4,
-            ),
-            hintText: switch (type) {
-              'heading' => 'Заголовок',
-              'quote' => 'Цитата',
-              'list' => 'Элемент списка',
-              'code' => 'Вставьте код',
-              'image' => 'Вставьте URL изображения',
-              'audio' => 'Вставьте URL аудио',
-              'video' => 'Вставьте URL видео',
-              'file' => 'Вставьте ссылку на файл',
-              'link' || 'bookmark' => 'Вставьте ссылку',
-              _ => 'Напишите что-нибудь…',
-            },
-            filled: isCode || isQuote,
-            fillColor: isCode
-                ? const Color(0xFFF0F0F1)
-                : const Color(0xFFF8F8F8),
-          ),
-        ),
-        if (isList && _controller.text.isNotEmpty)
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: EdgeInsets.only(left: 4, top: 2),
-              child: Text(
-                '•  Список',
-                style: TextStyle(fontSize: 10, color: Color(0xFF99999D)),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _MediaHint extends StatelessWidget {
-  const _MediaHint({
-    required this.text,
-    this.url,
-    this.icon = Icons.image_outlined,
-  });
-  final String text;
-  final String? url;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.only(bottom: 8),
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: const Color(0xFFF1F1F2),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      children: [
-        Icon(icon, size: 19, color: const Color(0xFF66666B)),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Text(
-            url ?? text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13),
-          ),
-        ),
-        if (url != null)
-          const Text(
-            'URL',
-            style: TextStyle(fontSize: 10, color: Color(0xFF88888C)),
-          ),
-      ],
-    ),
-  );
-}
-
-class _TableBlock extends StatefulWidget {
-  const _TableBlock({required this.tableId, required this.onChanged});
-  final String tableId;
-  final VoidCallback onChanged;
-
-  @override
-  State<_TableBlock> createState() => _TableBlockState();
-}
-
-class _TableBlockState extends State<_TableBlock> {
-  final _api = EditorService.instance;
-  Map<String, dynamic>? _table;
-  bool _loading = true;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
+  void _update(VoidCallback fn) {
+    if (mounted && !_disposing) setState(fn);
   }
 
   Future<void> _load() async {
     try {
-      final table = await _api.table(widget.tableId);
-      if (!mounted) return;
-      setState(() {
-        _table = table;
+      final blocks = await _api.blocks(widget.page.id);
+      _update(() {
+        _blocks = blocks;
         _loading = false;
         _error = null;
+        _status = 'Сохранено';
       });
-    } on DioException catch (_) {
-      if (mounted)
-        setState(() {
-          _loading = false;
-          _error = 'Не удалось загрузить таблицу';
-        });
+    } catch (e) {
+      _update(() {
+        _loading = false;
+        _error = errorText(e);
+      });
     }
   }
 
-  Future<void> _addRow() async {
+  void _schedule() {
+    _timer?.cancel();
+    _update(() => _status = 'Есть изменения…');
+    _timer = Timer(const Duration(milliseconds: 450), _flush);
+  }
+
+  void _edit(BlockRecord b, Map<String, dynamic> delta) {
+    if (!writable) return;
+    final current = _blocks.firstWhere((v) => v.id == b.id);
+    final content = {...current.content, ...delta};
+    _pending[b.id] = content;
+    _update(
+      () => _blocks = _blocks
+          .map((v) => v.id == b.id ? v.copyWith(content: content) : v)
+          .toList(),
+    );
+    _schedule();
+  }
+
+  Future<void> _flush() async {
+    _timer?.cancel();
+    if (_saving != null) {
+      await _saving;
+      if (_error != null) return;
+    }
+    if (_pending.isEmpty && _pendingTitle == null) return;
+    final future = _drain();
+    _saving = future;
+    await future;
+    if (identical(_saving, future)) _saving = null;
+  }
+
+  Future<void> _drain() async {
+    _update(() {
+      _status = 'Сохранение…';
+      _error = null;
+    });
     try {
-      await _api.addTableRow(widget.tableId);
-      await _load();
-    } on DioException catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Не удалось добавить строку')),
-        );
+      while (_pending.isNotEmpty || _pendingTitle != null) {
+        final title = _pendingTitle;
+        if (title != null) {
+          if (title.trim().isEmpty) {
+            throw StateError('Название страницы не может быть пустым');
+          }
+          final p = await _api.updatePage(widget.page.id, title: title.trim());
+          if (_pendingTitle == title) _pendingTitle = null;
+          if (mounted) widget.onChanged?.call(p);
+        }
+        if (_pending.isNotEmpty) {
+          final id = _pending.keys.first, content = _pending.values.first;
+          await _api.updateBlock(id, content);
+          if (identical(_pending[id], content)) _pending.remove(id);
+        }
+      }
+      _update(() => _status = 'Сохранено');
+    } catch (e) {
+      _update(() {
+        _error = errorText(e);
+        _status = 'Не сохранено';
+      });
     }
   }
 
-  Future<void> _addColumn() async {
-    final controller = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Новый столбец'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Название'),
+  Future<void> _run(Future<void> Function() work) async {
+    if (_working) return;
+    _update(() => _working = true);
+    try {
+      await _flush();
+      if (_pending.isNotEmpty || _pendingTitle != null) {
+        throw StateError('Сначала сохраните изменения: нажмите «Повторить».');
+      }
+      await work();
+    } catch (e) {
+      if (mounted) notice(context, errorText(e));
+    } finally {
+      _update(() => _working = false);
+    }
+  }
+
+  Future<void> _add(String type) => _run(() async {
+    if (type == 'upload' || type == 'csv') {
+      if (await DocumentApi.upload(widget.page.id, csv: type == 'csv')) {
+        await _load();
+      }
+    } else if (type == 'table') {
+      await _api.createTable(widget.page.id, 'Новая таблица');
+      await _load();
+    } else {
+      final b = await _api.createBlock(widget.page.id, type, {
+        if (['text', 'heading', 'list', 'quote'].contains(type)) 'text': '',
+        if (type == 'code') 'code': '',
+        if ([
+          'image',
+          'audio',
+          'video',
+          'file',
+          'link',
+          'bookmark',
+        ].contains(type))
+          'url': '',
+      });
+      _update(() => _blocks = [..._blocks, b]);
+    }
+  });
+  Future<void> _move(String id, int column, String? before) => _run(() async {
+    final old = _blocks.toList();
+    final b = _blocks.firstWhere((v) => v.id == id);
+    if (before == id) return;
+    final content = {...b.content, 'column': column};
+    final next = _blocks.where((v) => v.id != id).toList();
+    final at = before == null
+        ? next.length
+        : next.indexWhere((v) => v.id == before);
+    next.insert(at < 0 ? next.length : at, b.copyWith(content: content));
+    _update(() => _blocks = next);
+    try {
+      await _api.updateBlock(id, content);
+      await _api.reorderBlocks(widget.page.id, next.map((v) => v.id).toList());
+    } catch (_) {
+      _update(() => _blocks = old);
+      await _load();
+      rethrow;
+    }
+  });
+  Future<void> _blockAction(BlockRecord b, String action) async {
+    if (action == 'color' || action == 'background') {
+      final color = await showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Цвет блока'),
+          children: [
+            for (final entry in colors.entries)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, entry.key),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 20,
+                      height: 20,
+                      color: colorValue(entry.key),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(entry.value),
+                  ],
+                ),
+              ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'reset'),
+              child: const Text('По умолчанию'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Добавить'),
-          ),
-        ],
-      ),
-    );
-    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
-    if (name == null || name.isEmpty) return;
-    try {
-      await _api.addTableColumn(widget.tableId, name);
-      await _load();
-      widget.onChanged();
-    } on DioException catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Не удалось добавить столбец')),
-        );
-    }
-  }
-
-  Future<String?> _askName(String title, String initial) async {
-    final controller = TextEditingController(text: initial);
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(controller: controller, autofocus: true),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('Сохранить')),
-        ],
-      ),
-    );
-    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
-    return value == null || value.trim().isEmpty ? null : value.trim();
-  }
-
-  Future<void> _renameTable() async {
-    final name = await _askName('Переименовать таблицу', _table!['name']?.toString() ?? 'Таблица');
-    if (name == null) return;
-    await _api.renameTable(widget.tableId, name);
-    await _load();
-    widget.onChanged();
-  }
-
-  Future<void> _deleteTable() async {
-    await _api.deleteTable(widget.tableId);
-    widget.onChanged();
-  }
-
-  Future<void> _renameColumn(Map<String, dynamic> column) async {
-    final name = await _askName('Переименовать столбец', column['name'].toString());
-    if (name == null) return;
-    await _api.renameColumn(widget.tableId, column['id'].toString(), name);
-    await _load();
-  }
-
-  Future<void> _deleteColumn(Map<String, dynamic> column) async {
-    await _api.deleteColumn(widget.tableId, column['id'].toString());
-    await _load();
-  }
-
-  Future<void> _deleteRow(Map<String, dynamic> row) async {
-    await _api.deleteTableRow(widget.tableId, row['id'].toString());
-    await _load();
-  }
-
-  dynamic _parse(String type, String value) {
-    if (type == 'number') return num.tryParse(value);
-    return value;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_loading)
-      return const Padding(
-        padding: EdgeInsets.all(20),
-        child: LinearProgressIndicator(),
       );
-    if (_table == null) return Text(_error ?? 'Таблица недоступна');
-    final columns = List<Map<String, dynamic>>.from(
-      _table!['columns'] as List? ?? const [],
-    );
-    final rows = List<Map<String, dynamic>>.from(
-      _table!['rows'] as List? ?? const [],
-    );
-    return Container(
-      padding: const EdgeInsets.all(13),
+      if (color == null) return;
+      final style = Map<String, dynamic>.from(b.content['style'] as Map? ?? {});
+      final key = action == 'color' ? 'text_color' : 'background_color';
+      if (color == 'reset') {
+        style.remove(key);
+      } else {
+        style[key] = color;
+      }
+      _edit(b, {'style': style});
+      return;
+    }
+    if (action == 'left' || action == 'right') {
+      await _move(b.id, action == 'left' ? 0 : 1, null);
+      return;
+    }
+    if (action == 'up' || action == 'down') {
+      final peers = _blocks.where((v) => columnOf(v) == columnOf(b)).toList();
+      final i = peers.indexWhere((v) => v.id == b.id);
+      if (action == 'up' && i > 0) {
+        await _move(b.id, columnOf(b), peers[i - 1].id);
+      }
+      if (action == 'down' && i + 1 < peers.length) {
+        await _move(
+          b.id,
+          columnOf(b),
+          i + 2 < peers.length ? peers[i + 2].id : null,
+        );
+      }
+      return;
+    }
+    if (action == 'delete' &&
+        !await confirm(
+          context,
+          'Удалить блок?',
+          'Блок будет удалён из документа.',
+        )) {
+      return;
+    }
+    await _run(() async {
+      if (action == 'delete') {
+        await _api.deleteBlock(b.id);
+      }
+      if (action == 'duplicate') {
+        final current = _blocks.firstWhere((v) => v.id == b.id);
+        await _api.createBlock(
+          widget.page.id,
+          b.type,
+          Map<String, dynamic>.from(current.content),
+        );
+      }
+      if (action == 'favorite') {
+        await DocumentApi.request(
+          '/files/${b.content['file_id']}/favorite',
+          method: 'PUT',
+        );
+      }
+      if (action == 'unfavorite') {
+        await DocumentApi.request(
+          '/files/${b.content['file_id']}/favorite',
+          method: 'DELETE',
+        );
+      }
+      await _load();
+    });
+  }
+
+  static const colors = {
+    '#202124': 'Тёмный',
+    '#FFFFFF': 'Белый',
+    '#6B4EFF': 'Фиолетовый',
+    '#C62828': 'Красный',
+    '#2E7D32': 'Зелёный',
+    '#FFF3CD': 'Светло-жёлтый',
+    '#E8DEF8': 'Светло-фиолетовый',
+  };
+  static Color? colorValue(dynamic hex) {
+    if (hex is! String || !RegExp(r'^#[a-fA-F0-9]{6}$').hasMatch(hex)) {
+      return null;
+    }
+    return Color(int.parse('FF${hex.substring(1)}', radix: 16));
+  }
+
+  int columnOf(BlockRecord b) =>
+      (b.content['column'] as num?)?.toInt() == 1 ? 1 : 0;
+  Widget _drop(int column, String? before) => DragTarget<String>(
+    onWillAcceptWithDetails: (d) =>
+        writable &&
+        !_working &&
+        _blocks.any((b) => b.id == d.data) &&
+        d.data != before,
+    onAcceptWithDetails: (d) => _move(d.data, column, before),
+    builder: (_, candidates, _) => Container(
+      height: before == null ? 48 : 16,
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: const Color(0xFFE5E5E7)),
-        borderRadius: BorderRadius.circular(11),
+        color: candidates.isEmpty
+            ? Colors.transparent
+            : Colors.deepPurple.withValues(alpha: .18),
+        border: candidates.isEmpty
+            ? null
+            : Border.all(color: Colors.deepPurple),
       ),
-      child: Column(
+      child: candidates.isEmpty
+          ? null
+          : const Center(child: Text('Переместить сюда')),
+    ),
+  );
+  Widget _block(BlockRecord b) {
+    final style = b.content['style'] as Map? ?? {};
+    return Container(
+      key: ValueKey(b.id),
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: colorValue(style['background_color']),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          if (writable)
+            Draggable<String>(
+              data: b.id,
+              maxSimultaneousDrags: _working ? 0 : 1,
+              feedback: Material(
+                elevation: 8,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('${b.type} • перемещение'),
+                ),
+              ),
+              child: const MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 14),
+                  child: Icon(Icons.drag_indicator, size: 20),
+                ),
+              ),
+            ),
+          Expanded(
+            child: b.tableId != null
+                ? TableEditor(
+                    key: ValueKey(b.tableId),
+                    tableId: b.tableId!,
+                    writable: writable && !_working,
+                    onChanged: () {},
+                  )
+                : b.content['file_id'] != null
+                ? _file(b)
+                : _BlockInput(
+                    key: ValueKey('input-${b.id}'),
+                    block: b,
+                    writable: writable && !_working,
+                    color: colorValue(style['text_color']),
+                    onChanged: (delta) => _edit(b, delta),
+                  ),
+          ),
+          if (writable || b.content['file_id'] != null)
+            SizedBox(
+              width: 32,
+              child: PopupMenuButton<String>(
+                padding: EdgeInsets.zero,
+                tooltip: 'Действия блока',
+                onSelected: (a) => _blockAction(b, a),
+                itemBuilder: (_) => [
+                  if (b.content['file_id'] != null) ...[
+                    const PopupMenuItem(
+                      value: 'favorite',
+                      child: Text('Файл в избранное'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'unfavorite',
+                      child: Text('Убрать файл из избранного'),
+                    ),
+                  ],
+                  if (writable) ...[
+                    const PopupMenuItem(value: 'up', child: Text('Выше')),
+                    const PopupMenuItem(value: 'down', child: Text('Ниже')),
+                    const PopupMenuItem(
+                      value: 'left',
+                      child: Text('В левую колонку'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'right',
+                      child: Text('В правую колонку'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'color',
+                      child: Text('Цвет текста'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'background',
+                      child: Text('Цвет фона'),
+                    ),
+                    if (b.tableId == null && b.content['file_id'] == null)
+                      const PopupMenuItem(
+                        value: 'duplicate',
+                        child: Text('Дублировать блок'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Удалить блок'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _file(BlockRecord b) => Wrap(
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text(b.content['name']?.toString() ?? 'Файл'),
+      IconButton(
+        tooltip: 'Просмотреть',
+        icon: const Icon(Icons.visibility_outlined),
+        onPressed: () => showDialog(
+          context: context,
+          builder: (_) => FilePreview(
+            fileId: b.content['file_id'],
+            name: b.content['name'] ?? 'Файл',
+          ),
+        ),
+      ),
+      IconButton(
+        tooltip: 'Скачать',
+        icon: const Icon(Icons.download),
+        onPressed: () => _run(
+          () => DocumentApi.download(
+            '/files/${b.content['file_id']}/content',
+            b.content['name'] ?? 'file',
+          ),
+        ),
+      ),
+    ],
+  );
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0xFFFAFAFA),
+    child: Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
             children: [
+              IconButton(
+                tooltip: 'Назад',
+                onPressed: () => _run(() async {
+                  widget.onBack();
+                }),
+                icon: const Icon(Icons.arrow_back),
+              ),
               Expanded(
-                child: Text(_table!['name']?.toString() ?? 'Таблица', style: const TextStyle(fontWeight: FontWeight.w600)),
+                child: Text(
+                  writable ? _status : 'Только просмотр',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              IconButton(tooltip: 'Переименовать', onPressed: _renameTable, icon: const Icon(Icons.edit_outlined, size: 18)),
-              IconButton(tooltip: 'Удалить таблицу', onPressed: _deleteTable, icon: const Icon(Icons.delete_outline, size: 18)),
-              TextButton.icon(
-                onPressed: _addColumn,
-                icon: const Icon(Icons.view_column_outlined, size: 17),
-                label: const Text('Столбец'),
+              IconButton(
+                tooltip: 'Экспорт Markdown',
+                onPressed: () => _run(
+                  () => DocumentApi.download(
+                    '/pages/${widget.page.id}/export',
+                    '${widget.page.title}.md',
+                  ),
+                ),
+                icon: const Icon(Icons.download),
               ),
-              TextButton.icon(
-                onPressed: _addRow,
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Строка'),
-              ),
+              if (writable)
+                PopupMenuButton<String>(
+                  tooltip: 'Страница',
+                  enabled: !_working,
+                  onSelected: (action) {
+                    if (action == 'delete') widget.onDeleteRequested();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Переместить в корзину'),
+                    ),
+                  ],
+                ),
             ],
           ),
-          const Divider(height: 1),
-          if (columns.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: TextButton.icon(
-                onPressed: _addColumn,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Добавить первый столбец'),
-              ),
-            )
-          else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                columns: [
-                  for (final column in columns)
-                    DataColumn(label: Row(mainAxisSize: MainAxisSize.min, children: [Text(column['name'].toString()), PopupMenuButton<String>(padding: EdgeInsets.zero, onSelected: (a) { if (a == 'rename') _renameColumn(column); if (a == 'delete') _deleteColumn(column); }, itemBuilder: (_) => const [PopupMenuItem(value: 'rename', child: Text('Переименовать')), PopupMenuItem(value: 'delete', child: Text('Удалить'))],)])),
-                ],
-                rows: [
-                  for (final row in rows)
-                    DataRow(
-                      onLongPress: () => _deleteRow(row),
-                      cells: [
-                        for (final column in columns)
-                          DataCell(
-                            SizedBox(
-                              width: 145,
-                              child: TextFormField(
-                                key: ValueKey(
-                                  '${row['id']}-${column['id']}-${row['cells'][column['id']]}',
-                                ),
-                                initialValue:
-                                    row['cells'][column['id']]?.toString() ??
-                                    '',
-                                decoration: const InputDecoration(
-                                  border: InputBorder.none,
-                                  hintText: 'Пусто',
-                                ),
-                                onFieldSubmitted: (value) async {
-                                  final parsed = _parse(
-                                    column['type'].toString(),
-                                    value,
-                                  );
-                                  if (column['type'] == 'number' &&
-                                      parsed == null &&
-                                      value.isNotEmpty) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('Введите число'),
-                                      ),
-                                    );
-                                    return;
-                                  }
-                                  try {
-                                    await _api.updateCell(
-                                      widget.tableId,
-                                      row['id'].toString(),
-                                      column['id'].toString(),
-                                      parsed,
-                                    );
-                                    await _load();
-                                    widget.onChanged();
-                                  } on DioException catch (_) {
-                                    if (mounted)
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'Не удалось сохранить ячейку',
-                                              ),
-                                            ),
-                                          );
-                                  }
-                                },
+        ),
+        if (_error != null)
+          ListTile(
+            title: Text(_error!, style: const TextStyle(color: Colors.red)),
+            trailing: TextButton(
+              onPressed: _loading
+                  ? null
+                  : () {
+                      if (_pending.isEmpty && _pendingTitle == null) {
+                        _load();
+                      } else {
+                        _flush();
+                      }
+                    },
+              child: const Text('Повторить'),
+            ),
+          ),
+        if (_working || _loading) const LinearProgressIndicator(),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (_, bounds) => SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _title,
+                    readOnly: !writable || _working,
+                    maxLength: 200,
+                    style: const TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: 'Название страницы',
+                      border: InputBorder.none,
+                      counterText: '',
+                    ),
+                    onChanged: (v) {
+                      _pendingTitle = v;
+                      _schedule();
+                    },
+                  ),
+                  if (writable)
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        PopupMenuButton<String>(
+                          enabled: !_working,
+                          onSelected: _add,
+                          tooltip: 'Добавить блок',
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'text', child: Text('Текст')),
+                            PopupMenuItem(
+                              value: 'heading',
+                              child: Text('Заголовок'),
+                            ),
+                            PopupMenuItem(value: 'list', child: Text('Список')),
+                            PopupMenuItem(
+                              value: 'quote',
+                              child: Text('Цитата'),
+                            ),
+                            PopupMenuItem(
+                              value: 'divider',
+                              child: Text('Разделитель'),
+                            ),
+                            PopupMenuItem(value: 'code', child: Text('Код')),
+                            PopupMenuItem(
+                              value: 'table',
+                              child: Text('Таблица'),
+                            ),
+                            PopupMenuItem(
+                              value: 'image',
+                              child: Text('Изображение по URL'),
+                            ),
+                            PopupMenuItem(
+                              value: 'audio',
+                              child: Text('Аудио по URL'),
+                            ),
+                            PopupMenuItem(
+                              value: 'video',
+                              child: Text('Видео по URL'),
+                            ),
+                            PopupMenuItem(value: 'link', child: Text('Ссылка')),
+                            PopupMenuItem(
+                              value: 'bookmark',
+                              child: Text('Закладка'),
+                            ),
+                            PopupMenuItem(
+                              value: 'file',
+                              child: Text('Файл по URL'),
+                            ),
+                          ],
+                          child: const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: Text('+ Добавить блок'),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _working ? null : () => _add('upload'),
+                          icon: const Icon(Icons.upload_file),
+                          label: const Text('Загрузить файл'),
+                        ),
+                        TextButton(
+                          onPressed: _working ? null : () => _add('csv'),
+                          child: const Text('Импорт CSV'),
+                        ),
+                      ],
+                    ),
+                  if (_blocks.isEmpty && !_loading)
+                    const Padding(
+                      padding: EdgeInsets.all(30),
+                      child: Text('Пока нет блоков'),
+                    ),
+                  if (bounds.maxWidth < 760) ...[
+                    for (final b in _blocks) ...[
+                      if (writable) _drop(columnOf(b), b.id),
+                      _block(b),
+                    ],
+                    if (writable) _drop(0, null),
+                  ] else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var col = 0; col < 2; col++)
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Column(
+                                children: [
+                                  for (final b in _blocks.where(
+                                    (b) => columnOf(b) == col,
+                                  )) ...[
+                                    if (writable) _drop(col, b.id),
+                                    _block(b),
+                                  ],
+                                  if (writable) _drop(col, null),
+                                ],
                               ),
                             ),
                           ),
@@ -1205,8 +676,112 @@ class _TableBlockState extends State<_TableBlock> {
                 ],
               ),
             ),
-        ],
-      ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _BlockInput extends StatefulWidget {
+  const _BlockInput({
+    super.key,
+    required this.block,
+    required this.writable,
+    required this.onChanged,
+    this.color,
+  });
+  final BlockRecord block;
+  final bool writable;
+  final Color? color;
+  final ValueChanged<Map<String, dynamic>> onChanged;
+  @override
+  State<_BlockInput> createState() => _BlockInputState();
+}
+
+class _BlockInputState extends State<_BlockInput> {
+  late final _controller = TextEditingController(
+    text: widget.block.content[field]?.toString() ?? '',
+  );
+  @override
+  void didUpdateWidget(covariant _BlockInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final value = widget.block.content[field]?.toString() ?? '';
+    if (value != _controller.text) {
+      _controller.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+  }
+
+  String get field => widget.block.type == 'code'
+      ? 'code'
+      : [
+          'image',
+          'audio',
+          'video',
+          'link',
+          'file',
+          'bookmark',
+        ].contains(widget.block.type)
+      ? 'url'
+      : 'text';
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.block;
+    if (b.type == 'divider') return const Divider();
+    final url = b.content['url']?.toString() ?? '';
+    final validUrl = ['http', 'https'].contains(Uri.tryParse(url)?.scheme);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _controller,
+          readOnly: !widget.writable,
+          minLines: 1,
+          maxLines: null,
+          style: TextStyle(
+            color: widget.color,
+            fontSize: b.type == 'heading' ? 24 : 15,
+            fontWeight: b.type == 'heading'
+                ? FontWeight.bold
+                : FontWeight.normal,
+            fontStyle: b.type == 'quote' ? FontStyle.italic : FontStyle.normal,
+            fontFamily: b.type == 'code' ? 'monospace' : null,
+          ),
+          decoration: InputDecoration(
+            border: InputBorder.none,
+            hintText: field == 'url' ? 'https://…' : 'Введите текст',
+            prefixText: b.type == 'list'
+                ? '• '
+                : b.type == 'quote'
+                ? '❝ '
+                : null,
+          ),
+          onChanged: (v) => widget.onChanged({field: v}),
+        ),
+        if (validUrl && b.type == 'image')
+          Image.network(
+            url,
+            height: 200,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => const Text('Изображение недоступно'),
+          ),
+        if (validUrl && b.type == 'audio')
+          EmbeddedAudioPlayer(id: b.id, url: url),
+        if (validUrl)
+          TextButton(
+            onPressed: () => browser.openUrl(url),
+            child: const Text('Открыть ссылку'),
+          ),
+      ],
     );
   }
 }

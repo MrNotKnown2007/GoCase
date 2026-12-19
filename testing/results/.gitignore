@@ -1,0 +1,4 @@
+*
+!.gitignore
+!postgresql16_reference.xml
+!reference_summary.txt

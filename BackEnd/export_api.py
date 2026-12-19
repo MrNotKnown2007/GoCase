@@ -11,6 +11,7 @@ from sqlalchemy import select
 from editor_api import (Actor, Session, fail, next_position, ordered, page_access,
                         table_access, table_data)
 from editor_models import Block, PageTable, TableCell, TableColumn, TableRow, now
+from page_history import ensure_baseline, save_content
 from files_api import LimitedFormRoute
 
 router = APIRouter(tags=['export'], route_class=LimitedFormRoute)
@@ -127,6 +128,7 @@ async def import_table(page_id: UUID, file: UploadFile, db: Session, user: Actor
     if not (file.filename or '').lower().endswith('.csv'):
         fail(415, 'Expected .csv')
     headers, values = parse_csv(await file.read(5 * 1024**2 + 1))
+    await ensure_baseline(db, page)
     block = Block(page_id=page_id, type='table', content={},
                   position=await next_position(db, Block, Block.page_id, page_id))
     db.add(block)
@@ -141,6 +143,5 @@ async def import_table(page_id: UUID, file: UploadFile, db: Session, user: Actor
     await db.flush()
     db.add_all([TableCell(table_id=table.id, row_id=row.id, column_id=col.id, value=value)
                 for row, fields in zip(rows, values) for col, value in zip(cols, fields) if value])
-    page.updated_at = now()
-    await db.commit()
+    await save_content(db, page, user, 'import')
     return await table_data(db, table)

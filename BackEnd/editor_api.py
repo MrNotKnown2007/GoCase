@@ -10,11 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db import User, get_async_session
 from users import current_active_user
-from editor_models import Workspace, Membership, Page, Favorite, Block, PageTable, TableColumn, TableRow, TableCell, StoredFile, PageVisit, FileActivity, PageGrant, now
+from editor_models import Workspace, Membership, Page, Favorite, Block, PageTable, TableColumn, TableRow, TableCell, StoredFile, PageVisit, FileActivity, PageGrant, PageVersion, VersionFile, now
 from editor_schemas import (WorkspaceCreate, WorkspaceUpdate, Invite, RoleUpdate, PageCreate, PageUpdate,
-                            PageMove, BlockCreate, BlockUpdate, BlockOrder, TableCreate, ColumnCreate, Rename, CellUpdate)
+                            PageMove, BlockCreate, BlockUpdate, BlockOrder, TableCreate, ColumnCreate, Rename, CellUpdate, TableUpdate, TableAppearance)
 
 from file_storage import discard
+from page_history import ensure_baseline, record_version, save_content
 from search_core import record_page_visit
 from page_acl import page_role, page_roles, private_pages
 
@@ -106,12 +107,20 @@ async def visible_page_data(db, p, user, include_content=True):
 async def block_access(db, block_id, user, level='reader'):
     b = await find(db, Block, block_id)
     p = await page_access(db, b.page_id, user, level)
+    if level != 'reader':
+        b = await db.get(Block, block_id, populate_existing=True)
+        if b is None:
+            fail(404, 'Resource not found')
     return b, p
 
 
 async def table_access(db, table_id, user, level='reader'):
     t = await find(db, PageTable, table_id)
     _, p = await block_access(db, t.block_id, user, level)
+    if level != 'reader':
+        t = await db.get(PageTable, table_id, populate_existing=True)
+        if t is None:
+            fail(404, 'Resource not found')
     return t, p
 
 
@@ -173,8 +182,11 @@ async def delete_workspace(workspace_id: UUID, db: Session, user: Actor):
     keys = (await db.scalars(select(StoredFile.storage_key)
         .join(Block, Block.id == StoredFile.block_id)
         .join(Page, Page.id == Block.page_id).where(Page.workspace_id == workspace_id))).all()
+    version_keys = (await db.scalars(select(VersionFile.storage_key)
+        .join(PageVersion, PageVersion.id == VersionFile.version_id)
+        .join(Page, Page.id == PageVersion.page_id).where(Page.workspace_id == workspace_id))).all()
     response = await remove(db, w)
-    for key in keys:
+    for key in set(keys) | set(version_keys):
         discard(key)
     return response
 
@@ -270,7 +282,12 @@ async def create_page(workspace_id: UUID, body: PageCreate, db: Session, user: A
         private = private_pages(workspace_id)
         if await page_role(db, parent, user.id) != 'owner' and await db.scalar(select(private.c.id).where(private.c.id == parent.id)) is not None:
             fail(403, 'Only the owner can create pages in a private branch')
-    return await store(db, Page(workspace_id=workspace_id, **body.model_dump()))
+    page = Page(workspace_id=workspace_id, **body.model_dump())
+    db.add(page)
+    await db.flush()
+    await record_version(db, page, user.id, 'create')
+    await db.commit()
+    return data(page)
 
 
 @router.get('/workspaces/{workspace_id}/pages')
@@ -296,9 +313,10 @@ async def get_page(page_id: UUID, db: Session, user: Actor):
 @router.patch('/pages/{page_id}')
 async def update_page(page_id: UUID, body: PageUpdate, db: Session, user: Actor):
     p = await page_access(db, page_id, user, 'editor')
+    await ensure_baseline(db, p)
     for key, value in body.model_dump(exclude_none=True).items():
         setattr(p, key, value)
-    await store(db, p)
+    await save_content(db, p, user)
     return await visible_page_data(db, p, user)
 
 
@@ -372,34 +390,47 @@ async def list_blocks(page_id: UUID, db: Session, user: Actor):
 @router.post('/pages/{page_id}/blocks', status_code=201)
 async def create_block(page_id: UUID, body: BlockCreate, db: Session, user: Actor):
     p = await page_access(db, page_id, user, 'editor')
-    p.updated_at = now()
+    await ensure_baseline(db, p)
     b = Block(page_id=page_id, position=await next_position(db, Block, Block.page_id, page_id), **body.model_dump())
-    return {**await store(db, b), 'table_id': None}
+    db.add(b)
+    await save_content(db, p, user)
+    return {**data(b), 'table_id': None}
 
 
 @router.patch('/blocks/{block_id}')
 async def update_block(block_id: UUID, body: BlockUpdate, db: Session, user: Actor):
     b, p = await block_access(db, block_id, user, 'editor')
+    await ensure_baseline(db, p)
     attached = await db.scalar(select(StoredFile).where(StoredFile.block_id == b.id))
+    content = dict(b.content if body.content is None else body.content)
+    # Legacy clients send only content. Preserve existing color settings.
+    if 'style' not in content and 'style' in b.content:
+        content['style'] = b.content['style']
+    if body.style is not None:
+        changes = body.style.model_dump(exclude_unset=True)
+        if changes:
+            content['style'] = {k: v for k, v in
+                                {**content.get('style', {}), **changes}.items() if v is not None}
+        else:
+            content['style'] = {}
     if attached:
         # Keep server-owned fields when changing layout or caption.
-        body.content.update(file_id=str(attached.id), name=attached.original_name,
+        content.update(file_id=str(attached.id), name=attached.original_name,
                             url=f'/files/{attached.id}/content')
-    b.content = body.content
-    p.updated_at = now()
+    b.content = content
     t = await db.scalar(select(PageTable).where(PageTable.block_id == b.id)) if b.type == 'table' else None
-    return {**await store(db, b), 'table_id': t.id if t else None}
+    await save_content(db, p, user)
+    return {**data(b), 'table_id': t.id if t else None}
 
 
 @router.delete('/blocks/{block_id}', status_code=204)
 async def delete_block(block_id: UUID, db: Session, user: Actor):
     b, p = await block_access(db, block_id, user, 'editor')
-    p.updated_at = now()
-    key = await db.scalar(select(StoredFile.storage_key).where(StoredFile.block_id == b.id))
-    response = await remove(db, b)
-    if key:
-        discard(key)
-    return response
+    await ensure_baseline(db, p)
+    # A previous version still references the immutable attachment blob.
+    await db.delete(b)
+    await save_content(db, p, user)
+    return Response(status_code=204)
 
 
 @router.put('/pages/{page_id}/blocks/order')
@@ -409,10 +440,10 @@ async def reorder_blocks(page_id: UUID, body: BlockOrder, db: Session, user: Act
     by_id = {b.id: b for b in blocks}
     if len(body.block_ids) != len(blocks) or set(body.block_ids) != set(by_id):
         fail(400, 'Provide every block of this page exactly once')
+    await ensure_baseline(db, p)
     for i, block_id in enumerate(body.block_ids):
         by_id[block_id].position = i
-    p.updated_at = now()
-    await db.commit()
+    await save_content(db, p, user)
     return {'block_ids': body.block_ids}
 
 
@@ -429,18 +460,19 @@ async def table_data(db, t):
 @router.post('/pages/{page_id}/tables', status_code=201)
 async def create_table(page_id: UUID, body: TableCreate, db: Session, user: Actor):
     p = await page_access(db, page_id, user, 'editor')
+    await ensure_baseline(db, p)
     b = Block(page_id=page_id, type='table', content={}, position=await next_position(db, Block, Block.page_id, page_id))
     db.add(b)
     await db.flush()
-    t = PageTable(block_id=b.id, name=body.name)
+    t = PageTable(block_id=b.id, name=body.name,
+                  appearance=body.appearance.model_dump(exclude_none=True) if body.appearance else {})
     db.add(t)
     await db.flush()
     for i, col in enumerate(body.columns):
         db.add(TableColumn(table_id=t.id, position=i, **col.model_dump()))
     for i in range(body.row_count):
         db.add(TableRow(table_id=t.id, position=i))
-    p.updated_at = now()
-    await db.commit()
+    await save_content(db, p, user)
     return await table_data(db, t)
 
 
@@ -451,26 +483,37 @@ async def get_table(table_id: UUID, db: Session, user: Actor):
 
 
 @router.patch('/tables/{table_id}')
-async def rename_table(table_id: UUID, body: Rename, db: Session, user: Actor):
+async def rename_table(table_id: UUID, body: TableUpdate, db: Session, user: Actor):
     t, p = await table_access(db, table_id, user, 'editor')
-    t.name = body.name
-    p.updated_at = now()
-    return await store(db, t)
+    await ensure_baseline(db, p)
+    if body.name is not None:
+        t.name = body.name
+    if body.appearance is not None:
+        changes = body.appearance.model_dump(exclude_unset=True)
+        t.appearance = (TableAppearance.model_validate({**t.appearance, **changes}).model_dump(exclude_none=True)
+                        if changes else {})
+    await save_content(db, p, user)
+    return data(t)
 
 
 @router.delete('/tables/{table_id}', status_code=204)
 async def delete_table(table_id: UUID, db: Session, user: Actor):
     t, p = await table_access(db, table_id, user, 'editor')
     b = await find(db, Block, t.block_id)
-    p.updated_at = now()
-    return await remove(db, b)
+    await ensure_baseline(db, p)
+    await db.delete(b)
+    await save_content(db, p, user)
+    return Response(status_code=204)
 
 
 @router.post('/tables/{table_id}/columns', status_code=201)
 async def create_column(table_id: UUID, body: ColumnCreate, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
-    p.updated_at = now()
-    return await store(db, TableColumn(table_id=table_id, position=await next_position(db, TableColumn, TableColumn.table_id, table_id), **body.model_dump()))
+    await ensure_baseline(db, p)
+    c = TableColumn(table_id=table_id, position=await next_position(db, TableColumn, TableColumn.table_id, table_id), **body.model_dump())
+    db.add(c)
+    await save_content(db, p, user)
+    return data(c)
 
 
 async def in_table(db, model, item_id, table_id):
@@ -484,32 +527,40 @@ async def in_table(db, model, item_id, table_id):
 async def rename_column(table_id: UUID, column_id: UUID, body: Rename, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
     c = await in_table(db, TableColumn, column_id, table_id)
+    await ensure_baseline(db, p)
     c.name = body.name
-    p.updated_at = now()
-    return await store(db, c)
+    await save_content(db, p, user)
+    return data(c)
 
 
 @router.delete('/tables/{table_id}/columns/{column_id}', status_code=204)
 async def delete_column(table_id: UUID, column_id: UUID, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
     c = await in_table(db, TableColumn, column_id, table_id)
-    p.updated_at = now()
-    return await remove(db, c)
+    await ensure_baseline(db, p)
+    await db.delete(c)
+    await save_content(db, p, user)
+    return Response(status_code=204)
 
 
 @router.post('/tables/{table_id}/rows', status_code=201)
 async def create_row(table_id: UUID, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
-    p.updated_at = now()
-    return {**await store(db, TableRow(table_id=table_id, position=await next_position(db, TableRow, TableRow.table_id, table_id))), 'cells': {}}
+    await ensure_baseline(db, p)
+    row = TableRow(table_id=table_id, position=await next_position(db, TableRow, TableRow.table_id, table_id))
+    db.add(row)
+    await save_content(db, p, user)
+    return {**data(row), 'cells': {}}
 
 
 @router.delete('/tables/{table_id}/rows/{row_id}', status_code=204)
 async def delete_row(table_id: UUID, row_id: UUID, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
     r = await in_table(db, TableRow, row_id, table_id)
-    p.updated_at = now()
-    return await remove(db, r)
+    await ensure_baseline(db, p)
+    await db.delete(r)
+    await save_content(db, p, user)
+    return Response(status_code=204)
 
 
 def validate_cell(column, value):
@@ -538,7 +589,7 @@ async def update_cell(table_id: UUID, row_id: UUID, column_id: UUID, body: CellU
     c = await in_table(db, TableColumn, column_id, table_id)
     validate_cell(c, body.value)
     cell = await db.get(TableCell, (row_id, column_id))
-    p.updated_at = now()
+    await ensure_baseline(db, p)
     if body.value is None:
         if cell is not None:
             await db.delete(cell)
@@ -546,5 +597,5 @@ async def update_cell(table_id: UUID, row_id: UUID, column_id: UUID, body: CellU
         db.add(TableCell(row_id=row_id, column_id=column_id, table_id=table_id, value=body.value))
     else:
         cell.value = body.value
-    await db.commit()
+    await save_content(db, p, user)
     return {'row_id': row_id, 'column_id': column_id, 'value': body.value}

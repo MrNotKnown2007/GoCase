@@ -1,0 +1,26 @@
+# Standalone test stack. No ports, application DB, application volumes, or .env.
+services:
+  test-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: gocase_test
+      POSTGRES_USER: gocase_test
+      POSTGRES_PASSWORD: local_test_only
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U gocase_test -d gocase_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  tests:
+    build:
+      context: .
+      dockerfile: docker/testing.Dockerfile
+    environment:
+      GOCASE_TEST_DATABASE_URL: postgresql+asyncpg://gocase_test:local_test_only@test-db:5432/gocase_test
+    depends_on:
+      test-db:
+        condition: service_healthy
+    volumes:
+      - ./testing/results:/reports
