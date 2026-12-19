@@ -64,6 +64,72 @@ class EditorService {
     await _auth.authorizedRequest<void>('/pages/$pageId', method: 'DELETE');
   }
 
+  Future<void> movePage(String pageId, {String? parentId}) async {
+    await _auth.authorizedRequest<void>(
+      '/pages/$pageId/move',
+      method: 'PATCH',
+      data: {'parent_id': parentId},
+    );
+  }
+
+  Future<void> addFavorite(String pageId) async {
+    await _auth.authorizedRequest<void>(
+      '/pages/$pageId/favorite',
+      method: 'PUT',
+    );
+  }
+
+  Future<void> removeFavorite(String pageId) async {
+    await _auth.authorizedRequest<void>(
+      '/pages/$pageId/favorite',
+      method: 'DELETE',
+    );
+  }
+
+  Future<List<PageRecord>> favorites() async {
+    final response = await _auth.authorizedRequest<List<dynamic>>(
+      '/favorites',
+      method: 'GET',
+    );
+    return (response.data ?? const [])
+        .map(
+          (item) => PageRecord.fromJson(Map<String, dynamic>.from(item as Map)),
+        )
+        .toList();
+  }
+
+  Future<PageRecord> duplicatePage(PageRecord source) async {
+    final response = await _auth.authorizedRequest<Map<String, dynamic>>(
+      '/pages/${source.id}/duplicate',
+      method: 'POST',
+    );
+    return PageRecord.fromJson(response.data!);
+  }
+
+  Future<List<Map<String, dynamic>>> invitations() async {
+    final response = await _auth.authorizedRequest<List<dynamic>>(
+      '/invitations',
+      method: 'GET',
+    );
+    return (response.data ?? const [])
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+  }
+
+  Future<void> acceptInvitation(String workspaceId) async {
+    await _auth.authorizedRequest<void>(
+      '/invitations/$workspaceId/accept',
+      method: 'POST',
+    );
+  }
+
+  Future<void> declineInvitation(String workspaceId) async {
+    await _auth.authorizedRequest<void>(
+      '/invitations/$workspaceId',
+      method: 'DELETE',
+    );
+  }
+
   Future<List<BlockRecord>> blocks(String pageId) async {
     final response = await _auth.authorizedRequest<List<dynamic>>(
       '/pages/$pageId/blocks',

@@ -1,10 +1,14 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 import '../models/editor_models.dart';
 import '../services/api_service.dart';
 import '../services/editor_service.dart';
+import '../services/document_api.dart';
+import '../widgets/editor_dialogs.dart';
 import 'page_editor_page.dart';
+import 'library_page.dart';
+import 'access_page.dart';
+import 'profile_page.dart';
 
 typedef WorkspaceLogout = Future<void> Function(BuildContext context);
 
@@ -14,660 +18,697 @@ class WorkspaceHomePage extends StatefulWidget {
     required this.profile,
     required this.onLogout,
   });
-
   final UserProfile profile;
   final WorkspaceLogout onLogout;
-
   @override
   State<WorkspaceHomePage> createState() => _WorkspaceHomePageState();
 }
 
 class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   final _api = EditorService.instance;
+  final _scaffold = GlobalKey<ScaffoldState>();
+  final _editorKeys = <String, GlobalKey<PageEditorState>>{};
   List<WorkspaceRecord> _workspaces = [];
-  List<PageRecord> _pages = [];
-  WorkspaceRecord? _selectedWorkspace;
-  PageRecord? _openPage;
-  bool _loading = true;
+  List<PageRecord> _pages = [], _opened = [];
+  WorkspaceRecord? _workspace;
+  String? _active;
+  bool _library = false, _split = false, _busy = false;
+  int _loadVersion = 0;
   String? _error;
-
   @override
   void initState() {
     super.initState();
-    _loadWorkspaces();
+    _load();
   }
 
-  Future<void> _loadWorkspaces({String? preferredId}) async {
+  Future<void> _run(Future<void> Function() work) async {
+    try {
+      await work();
+    } catch (e) {
+      if (mounted) notice(context, errorText(e));
+    }
+  }
+
+  Future<void> _load({String? workspaceId}) async {
+    final version = ++_loadVersion;
     setState(() {
-      _loading = true;
+      _busy = true;
       _error = null;
     });
     try {
       final workspaces = await _api.workspaces();
-      final preferred = workspaces.where((w) => w.id == preferredId);
-      final current = _selectedWorkspace == null
-          ? const <WorkspaceRecord>[]
-          : workspaces.where((w) => w.id == _selectedWorkspace!.id);
-      final selected = preferred.isNotEmpty
-          ? preferred.first
-          : current.isNotEmpty
-          ? current.first
-          : workspaces.isEmpty
-          ? null
-          : workspaces.first;
+      final matches = workspaces.where(
+        (w) => w.id == (workspaceId ?? _workspace?.id),
+      );
+      final selected = matches.isNotEmpty
+          ? matches.first
+          : workspaces.firstOrNull;
       final pages = selected == null
           ? <PageRecord>[]
           : await _api.pages(selected.id);
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _workspaces = workspaces;
-        _selectedWorkspace = selected;
+        _workspace = selected;
         _pages = pages;
-        _loading = false;
+        if (selected != null) {
+          final visible = {for (final p in pages) p.id: p};
+          _opened = _opened
+              .where(
+                (p) =>
+                    p.workspaceId != selected.id || visible.containsKey(p.id),
+              )
+              .map((p) => visible[p.id] ?? p)
+              .toList();
+          if (!_opened.any((p) => p.id == _active)) _active = null;
+        }
+        _busy = false;
       });
-    } on DioException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = _messageFor(error);
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = 'Не удалось загрузить рабочие пространства';
-      });
+    } catch (e) {
+      if (mounted && version == _loadVersion) {
+        setState(() {
+          _busy = false;
+          _error = errorText(e);
+        });
+      }
     }
   }
 
-  Future<void> _selectWorkspace(WorkspaceRecord workspace) async {
-    setState(() {
-      _selectedWorkspace = workspace;
-      _openPage = null;
-      _loading = true;
-      _error = null;
+  Future<void> _open(String id) async {
+    _scaffold.currentState?.closeDrawer();
+    await _run(() async {
+      final page = PageRecord.fromJson(
+        Map<String, dynamic>.from(await DocumentApi.request('/pages/$id')),
+      );
+      if (!mounted) return;
+      setState(() {
+        if (!_opened.any((p) => p.id == id)) {
+          _opened = [..._opened, page];
+        } else {
+          _opened = _opened.map((p) => p.id == id ? page : p).toList();
+        }
+        _active = id;
+        _library = false;
+      });
     });
-    try {
-      final pages = await _api.pages(workspace.id);
-      if (!mounted) return;
-      setState(() {
-        _pages = pages;
-        _loading = false;
-      });
-    } on DioException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = _messageFor(error);
-      });
+  }
+
+  Future<bool> _saveEditors() async {
+    for (final key in _editorKeys.values) {
+      if (await key.currentState?.saveBeforeClose() == false) {
+        if (mounted) {
+          notice(
+            context,
+            'Есть несохранённые изменения. Повторите сохранение в редакторе.',
+          );
+        }
+        return false;
+      }
     }
+    return true;
+  }
+
+  Future<void> _close(PageRecord p) async {
+    if (await _editorKeys[p.id]?.currentState?.saveBeforeClose() == false) {
+      if (mounted) {
+        notice(
+          context,
+          'Документ не сохранён. Нажмите «Повторить» в редакторе.',
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _opened.removeWhere((v) => v.id == p.id);
+      _editorKeys.remove(p.id);
+      if (_active == p.id) _active = _opened.firstOrNull?.id;
+    });
   }
 
   Future<void> _createWorkspace() async {
-    // Создание не зависит от модального TextField: это исключает падение
-    // Flutter Web до отправки запроса. После создания пространство можно
-    // переименовать через меню рядом с его названием.
-    final name = 'Новое пространство ${_workspaces.length + 1}';
-    try {
-      final workspace = await _api.createWorkspace(name);
-      await _loadWorkspaces(preferredId: workspace.id);
-    } on DioException catch (error) {
-      _showError(_messageFor(error));
-    } catch (error) {
-      _showError('Ошибка создания пространства: $error');
-    }
-  }
-
-  Future<void> _renameWorkspace(WorkspaceRecord workspace) async {
-    final name = await _askName(title: 'Переименовать пространство', hint: workspace.name, action: 'Сохранить');
+    final name = await askText(context, 'Название пространства');
     if (name == null) return;
-    try {
-      await _api.updateWorkspace(workspace.id, name);
-      await _loadWorkspaces(preferredId: workspace.id);
-    } on DioException catch (error) { _showError(_messageFor(error)); }
-  }
-
-  Future<void> _deleteWorkspace(WorkspaceRecord workspace) async {
-    if (workspace.role != 'owner') { _showError('Только владелец может удалить пространство.'); return; }
-    final ok = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
-      title: const Text('Удалить пространство?'),
-      content: Text('«${workspace.name}» и все его страницы будут удалены.'),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Отмена')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Удалить'))],
-    ));
-    if (ok != true) return;
-    try { await _api.deleteWorkspace(workspace.id); await _loadWorkspaces(); }
-    on DioException catch (error) { _showError(_messageFor(error)); }
-  }
-
-  Future<void> _inviteMember() async {
-    final workspace = _selectedWorkspace;
-    if (workspace == null || workspace.role != 'owner') return;
-    final email = await _askName(title: 'Пригласить пользователя', hint: 'Email пользователя', action: 'Пригласить');
-    if (email == null) return;
-    try { await _api.invite(workspace.id, email, 'editor'); _showError('Приглашение отправлено.'); }
-    on DioException catch (error) { _showError(_messageFor(error)); }
-  }
-
-  Future<void> _createPage({String? parentId}) async {
-    final workspace = _selectedWorkspace;
-    if (workspace == null) return;
-    final title = parentId == null
-        ? 'Новая страница ${_pages.length + 1}'
-        : 'Новая подстраница';
-    try {
-      final page = await _api.createPage(
-        workspace.id,
-        title,
-        parentId: parentId,
-      );
-      await _refreshPages(open: page);
-    } on DioException catch (error) {
-      _showError(_messageFor(error));
-    }
-  }
-
-  Future<String?> _askName({
-    required String title,
-    required String hint,
-    required String action,
-  }) async {
-    var input = '';
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          autofocus: true,
-          maxLength: 200,
-          decoration: InputDecoration(hintText: hint),
-          onChanged: (value) => input = value,
-          onSubmitted: (_) => Navigator.pop(context, input.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-          onPressed: () {
-            final result = input.trim();
-            if (result.isEmpty) return;
-            Navigator.pop(context, result);
-          },
-            child: Text(action),
-          ),
-        ],
-      ),
-    );
-    if (value == null || value.trim().isEmpty) return null;
-    return value.trim();
-  }
-
-  Future<void> _refreshPages({PageRecord? open}) async {
-    final workspace = _selectedWorkspace;
-    if (workspace == null) return;
-    final pages = await _api.pages(workspace.id);
-    if (!mounted) return;
-    setState(() {
-      _pages = pages;
-      _openPage = open;
+    await _run(() async {
+      final w = await _api.createWorkspace(name);
+      await _load(workspaceId: w.id);
     });
   }
 
-  Future<void> _deletePage(PageRecord page) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Удалить страницу?'),
-        content: Text('«${page.title}» будет удалена вместе с её блоками.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
+  Future<void> _createPage({PageRecord? parent}) async {
+    if (_workspace == null) return;
+    final title = await askText(
+      context,
+      'Название страницы',
+      initial: 'Новая страница',
     );
-    if (confirmed != true) return;
-    try {
-      await _api.deletePage(page.id);
-      await _refreshPages();
-    } on DioException catch (error) {
-      _showError(_messageFor(error));
+    if (title == null) return;
+    await _run(() async {
+      final p = await _api.createPage(
+        _workspace!.id,
+        title,
+        parentId: parent?.id,
+      );
+      await _load();
+      await _open(p.id);
+    });
+  }
+
+  Future<void> _workspaceAction(WorkspaceRecord w, String action) async {
+    if (!await _saveEditors() || !mounted) return;
+    if (action == 'members') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => AccessPage(id: w.id, owner: w.role == 'owner'),
+        ),
+      );
+    } else if (action == 'rename') {
+      final name = await askText(
+        context,
+        'Название пространства',
+        initial: w.name,
+      );
+      if (name != null) {
+        await _run(() async {
+          await _api.updateWorkspace(w.id, name);
+          await _load();
+        });
+      }
+    } else if (await confirm(
+      context,
+      'Удалить пространство?',
+      '«${w.name}» и его содержимое будут удалены без восстановления.',
+    )) {
+      await _run(() async {
+        await _api.deleteWorkspace(w.id);
+        if (!mounted) return;
+        setState(() {
+          _opened.removeWhere((p) => p.workspaceId == w.id);
+          _active = null;
+        });
+        await _load();
+      });
     }
   }
 
-  Future<void> _renamePage(PageRecord page) async {
-    final title = await _askName(title: 'Переименовать страницу', hint: page.title, action: 'Сохранить');
-    if (title == null) return;
-    try {
-      await _api.updatePage(page.id, title: title);
-      await _refreshPages(open: page);
-    } on DioException catch (error) { _showError(_messageFor(error)); }
+  Future<void> _pageAction(PageRecord p, String action) async {
+    if (!await _saveEditors() || !mounted) return;
+    await _run(() async {
+      if (action == 'child') {
+        await _createPage(parent: p);
+        return;
+      }
+      if (action == 'rename') {
+        final title = await askText(
+          context,
+          'Название страницы',
+          initial: p.title,
+        );
+        if (title == null) return;
+        _renamed(await _api.updatePage(p.id, title: title));
+      } else if (action == 'favorite') {
+        final favorites = await _api.favorites();
+        if (favorites.any((f) => f.id == p.id)) {
+          await _api.removeFavorite(p.id);
+        } else {
+          await _api.addFavorite(p.id);
+        }
+        if (mounted) notice(context, 'Избранное обновлено');
+      } else if (action == 'duplicate') {
+        final copy = await _api.duplicatePage(p);
+        await _open(copy.id);
+      } else if (action == 'move') {
+        final excluded = <String>{p.id};
+        bool changed;
+        do {
+          final before = excluded.length;
+          excluded.addAll(
+            _pages.where((v) => excluded.contains(v.parentId)).map((v) => v.id),
+          );
+          changed = before != excluded.length;
+        } while (changed);
+        if (!mounted) return;
+        final target = await showDialog<String>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: const Text('Переместить страницу'),
+            children: [
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, ''),
+                child: const Text('В корень пространства'),
+              ),
+              for (final candidate in _pages.where(
+                (v) => !excluded.contains(v.id) && v.canEdit,
+              ))
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, candidate.id),
+                  child: Text(candidate.title),
+                ),
+            ],
+          ),
+        );
+        if (target == null) return;
+        await _api.movePage(p.id, parentId: target.isEmpty ? null : target);
+      } else if (action == 'access') {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                AccessPage(id: p.id, owner: p.role == 'owner', page: true),
+          ),
+        );
+      } else if (action == 'delete') {
+        if (!await confirm(
+          context,
+          'В корзину?',
+          'Страница «${p.title}» и вложенные страницы будут перемещены в корзину.',
+        )) {
+          return;
+        }
+        await _api.deletePage(p.id);
+        if (mounted) {
+          setState(() {
+            _opened.removeWhere((v) => v.id == p.id);
+            if (_active == p.id) _active = null;
+          });
+        }
+      }
+      await _load();
+    });
   }
 
-  void _showError(String message) {
+  void _renamed(PageRecord p) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    setState(() {
+      _pages = _pages.map((v) => v.id == p.id ? p : v).toList();
+      _opened = _opened.map((v) => v.id == p.id ? p : v).toList();
+    });
   }
 
-  String _messageFor(DioException error) {
-    final status = error.response?.statusCode;
-    if (status == 401) return 'Сессия истекла. Войдите в аккаунт снова.';
-    if (status == 403) return 'У вас недостаточно прав для этого действия.';
-    if (status == 404) return 'Рабочее пространство или страница не найдены.';
-    if (error.response == null)
-      return 'Сервер недоступен. Проверьте подключение.';
-    return 'Ошибка сервера ($status)';
+  Future<void> _invitations() async {
+    await _run(() async {
+      final items = await _api.invitations();
+      if (!mounted) return;
+      final selected = await showDialog<({String id, bool accept})>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: const Text('Приглашения'),
+          children: [
+            if (items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('Новых приглашений нет'),
+              ),
+            for (final i in items)
+              ListTile(
+                title: Text(i['workspace_name']),
+                subtitle: Text(i['role']),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Принять',
+                      icon: const Icon(Icons.check),
+                      onPressed: () => Navigator.pop(context, (
+                        id: i['workspace_id'] as String,
+                        accept: true,
+                      )),
+                    ),
+                    IconButton(
+                      tooltip: 'Отклонить',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(context, (
+                        id: i['workspace_id'] as String,
+                        accept: false,
+                      )),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+      if (selected == null) return;
+      if (selected.accept) {
+        await _api.acceptInvitation(selected.id);
+      } else {
+        await _api.declineInvitation(selected.id);
+      }
+      await _load();
+    });
   }
 
+  List<Widget> _tree(String? parent, [int depth = 0]) => [
+    for (final p in _pages.where((p) => p.parentId == parent)) ...[
+      Padding(
+        padding: EdgeInsets.only(left: (depth * 12).clamp(0, 100).toDouble()),
+        child: ListTile(
+          dense: true,
+          selected: _active == p.id,
+          title: Text(p.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          leading: Icon(
+            p.isPrivate ? Icons.lock_outline : Icons.description_outlined,
+            size: 18,
+          ),
+          onTap: () => _open(p.id),
+          trailing: SizedBox(
+            width: 32,
+            child: PopupMenuButton<String>(
+              tooltip: 'Действия страницы',
+              padding: EdgeInsets.zero,
+              onSelected: (a) => _pageAction(p, a),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'favorite',
+                  child: Text('Добавить / убрать из избранного'),
+                ),
+                if (p.role == 'owner')
+                  const PopupMenuItem(
+                    value: 'access',
+                    child: Text('Доступ и приватность'),
+                  ),
+                if (p.canEdit) ...[
+                  const PopupMenuItem(
+                    value: 'child',
+                    child: Text('Создать подстраницу'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'rename',
+                    child: Text('Переименовать'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'move',
+                    child: Text('Переместить'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'duplicate',
+                    child: Text('Дублировать с содержимым'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('В корзину'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      ..._tree(p.id, depth + 1),
+    ],
+  ];
+  Widget _sidebar() => Material(
+    color: Colors.white,
+    child: Column(
+      children: [
+        const ListTile(
+          leading: Icon(Icons.grid_view_rounded),
+          title: Text(
+            'gocase',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 24),
+          ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.search),
+          title: const Text('Документы и поиск'),
+          selected: _library,
+          onTap: () {
+            _scaffold.currentState?.closeDrawer();
+            setState(() => _library = true);
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.mail_outline),
+          title: const Text('Приглашения'),
+          onTap: _invitations,
+        ),
+        Expanded(
+          child: ListView(
+            children: [
+              ListTile(
+                title: const Text('Пространства'),
+                trailing: IconButton(
+                  tooltip: 'Создать пространство',
+                  onPressed: _createWorkspace,
+                  icon: const Icon(Icons.add),
+                ),
+              ),
+              for (final w in _workspaces)
+                ListTile(
+                  dense: true,
+                  selected: w.id == _workspace?.id,
+                  title: Text(w.name, overflow: TextOverflow.ellipsis),
+                  leading: const Icon(Icons.work_outline, size: 18),
+                  onTap: () {
+                    _scaffold.currentState?.closeDrawer();
+                    setState(() {
+                      _library = false;
+                      _active = null;
+                    });
+                    _load(workspaceId: w.id);
+                  },
+                  trailing: SizedBox(
+                    width: 32,
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      onSelected: (a) => _workspaceAction(w, a),
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'members',
+                          child: Text('Участники'),
+                        ),
+                        if (w.role == 'owner') ...[
+                          const PopupMenuItem(
+                            value: 'rename',
+                            child: Text('Переименовать'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Удалить пространство'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              if (_workspace != null)
+                ListTile(
+                  title: const Text('Страницы'),
+                  trailing: _workspace!.role == 'reader'
+                      ? null
+                      : IconButton(
+                          tooltip: 'Создать страницу',
+                          onPressed: () => _createPage(),
+                          icon: const Icon(Icons.add),
+                        ),
+                ),
+              ..._tree(null),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          title: Text(
+            ApiService.instance.currentUser?.displayName ??
+                widget.profile.displayName,
+            overflow: TextOverflow.ellipsis,
+          ),
+          leading: const Icon(Icons.account_circle_outlined),
+          subtitle: const Text('Профиль'),
+          onTap: () async {
+            if (!await _saveEditors() || !mounted) return;
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ProfilePage(
+                  onSessionEnded: () {
+                    Navigator.pop(context);
+                    widget.onLogout(context);
+                  },
+                ),
+              ),
+            );
+            if (mounted) setState(() {});
+          },
+          trailing: IconButton(
+            tooltip: 'Выйти',
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              if (await _saveEditors() && mounted) {
+                await widget.onLogout(context);
+              }
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget _content() => Column(
+    children: [
+      if (_busy) const LinearProgressIndicator(),
+      if (_error != null)
+        ListTile(
+          title: Text(_error!),
+          trailing: IconButton(
+            onPressed: _load,
+            icon: const Icon(Icons.refresh),
+          ),
+        ),
+      if (_opened.isNotEmpty)
+        SizedBox(
+          height: 48,
+          child: Row(
+            children: [
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final p in _opened)
+                      Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: InputChip(
+                          label: Text(
+                            p.title.length > 24
+                                ? '${p.title.substring(0, 24)}…'
+                                : p.title,
+                          ),
+                          selected: !_library && _active == p.id,
+                          onPressed: () => setState(() {
+                            _active = p.id;
+                            _library = false;
+                          }),
+                          onDeleted: () => _close(p),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: _split ? 'Один документ' : 'Документы рядом',
+                onPressed: () => setState(() => _split = !_split),
+                icon: Icon(
+                  _split ? Icons.fullscreen : Icons.view_column_outlined,
+                ),
+              ),
+            ],
+          ),
+        ),
+      Expanded(
+        child: Stack(
+          children: [
+            if (_library)
+              Positioned.fill(
+                child: LibraryPage(
+                  onRestored: () => _load(),
+                  onOpen: (item) async {
+                    if (item['kind'] == 'workspace') {
+                      await _load(workspaceId: item['id']);
+                      if (mounted) {
+                        setState(() {
+                          _library = false;
+                          _active = null;
+                        });
+                      }
+                    } else {
+                      await _open(item['page_id']);
+                    }
+                  },
+                ),
+              ),
+            if (!_library && _active == null)
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _workspace?.name ?? 'Создайте рабочее пространство',
+                      style: const TextStyle(fontSize: 28),
+                    ),
+                    const SizedBox(height: 20),
+                    if (_workspace != null && _workspace!.role != 'reader')
+                      FilledButton.icon(
+                        onPressed: () => _createPage(),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Новая страница'),
+                      ),
+                  ],
+                ),
+              ),
+            // Keep editors alive while navigating so pending saves are not lost.
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (_, bounds) {
+                  final showSplit =
+                      _split &&
+                      bounds.maxWidth >= 700 &&
+                      _opened.length > 1 &&
+                      _active != null;
+                  final secondary = _opened
+                      .where((p) => p.id != _active)
+                      .firstOrNull
+                      ?.id;
+                  return Stack(
+                    children: [
+                      for (final p in _opened)
+                        Positioned(
+                          key: ValueKey(p.id),
+                          left: showSplit && p.id == secondary
+                              ? bounds.maxWidth / 2
+                              : 0,
+                          width: showSplit
+                              ? bounds.maxWidth / 2
+                              : bounds.maxWidth,
+                          top: 0,
+                          bottom: 0,
+                          child: Offstage(
+                            offstage:
+                                _library ||
+                                (_active != p.id &&
+                                    !(showSplit && p.id == secondary)),
+                            child: PageEditorPage(
+                              key: _editorKeys.putIfAbsent(
+                                p.id,
+                                () => GlobalKey<PageEditorState>(),
+                              ),
+                              page: p,
+                              onChanged: _renamed,
+                              onBack: () => setState(() => _active = null),
+                              onDeleted: () {
+                                setState(() {
+                                  _opened.removeWhere((v) => v.id == p.id);
+                                  _active = null;
+                                });
+                                _load();
+                              },
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact = constraints.maxWidth < 880;
+    builder: (_, bounds) {
+      final compact = bounds.maxWidth < 850;
       return Scaffold(
-        backgroundColor: const Color(0xFFF7F7F7),
-        appBar: compact
-            ? AppBar(
-                title: Text(
-                  _openPage?.title ?? _selectedWorkspace?.name ?? 'Gocase',
-                ),
-                backgroundColor: Colors.white,
-                surfaceTintColor: Colors.white,
-                actions: [
-                  if (_selectedWorkspace != null && _openPage == null)
-                    IconButton(
-                      tooltip: 'Новая страница',
-                      onPressed: () => _createPage(),
-                      icon: const Icon(Icons.add_rounded),
-                    ),
-                ],
-              )
-            : null,
-        drawer: compact
-            ? Drawer(child: SafeArea(child: _sidebar(closeAfterTap: true)))
-            : null,
+        key: _scaffold,
+        appBar: compact ? AppBar(title: const Text('GoCase')) : null,
+        drawer: compact ? Drawer(child: SafeArea(child: _sidebar())) : null,
         body: Row(
           children: [
             if (!compact) SizedBox(width: 270, child: _sidebar()),
-            Expanded(child: _buildMain()),
+            Expanded(child: _content()),
           ],
         ),
       );
     },
-  );
-
-  Widget _sidebar({bool closeAfterTap = false}) {
-    void chooseWorkspace(WorkspaceRecord workspace) {
-      if (closeAfterTap) Navigator.of(context).pop();
-      _selectWorkspace(workspace);
-    }
-
-    void openPage(PageRecord page) {
-      if (closeAfterTap) Navigator.of(context).pop();
-      setState(() => _openPage = page);
-    }
-
-    return Container(
-      color: Colors.white,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(22, 23, 18, 19),
-            child: Row(
-              children: [
-                Icon(Icons.grid_view_rounded, size: 25),
-                SizedBox(width: 10),
-                Text(
-                  'gocase',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 19),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 12, 8),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'РАБОЧИЕ ПРОСТРАНСТВА',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: Color(0xFF77777C),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: .5,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Создать пространство',
-                  onPressed: _createWorkspace,
-                  icon: const Icon(Icons.add_rounded, size: 20),
-                ),
-              ],
-            ),
-          ),
-          if (_loading && _workspaces.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else
-            for (final workspace in _workspaces)
-              ListTile(
-                dense: true,
-                selected: _selectedWorkspace?.id == workspace.id,
-                leading: const Icon(Icons.work_outline_rounded, size: 19),
-                title: Text(
-                  workspace.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: SizedBox(
-                  width: 44,
-                  child: PopupMenuButton<String>(
-                    onSelected: (action) {
-                      if (action == 'rename') _renameWorkspace(workspace);
-                      if (action == 'invite') _inviteMember();
-                      if (action == 'delete') _deleteWorkspace(workspace);
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-                      if (workspace.role == 'owner') const PopupMenuItem(value: 'invite', child: Text('Пригласить пользователя')),
-                      if (workspace.role == 'owner') const PopupMenuItem(value: 'delete', child: Text('Удалить')),
-                    ],
-                  ),
-                ),
-                onTap: () => chooseWorkspace(workspace),
-              ),
-          if (_selectedWorkspace != null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(19, 12, 10, 4),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'СТРАНИЦЫ',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Color(0xFF77777C),
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: .6,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Добавить страницу',
-                    onPressed: () => _createPage(),
-                    icon: const Icon(Icons.add_rounded, size: 19),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                children: _pageTree(null, 0, openPage),
-              ),
-            ),
-          ] else
-            const Spacer(),
-          const Divider(height: 1),
-          ListTile(
-            leading: CircleAvatar(
-              radius: 17,
-              child: Text(
-                widget.profile.initials,
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-            title: Text(
-              widget.profile.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: const Text('Выйти из аккаунта'),
-            onTap: () => widget.onLogout(context),
-          ),
-        ],
-      ),
-    );
-  }
-
-  List<Widget> _pageTree(
-    String? parentId,
-    int depth,
-    ValueChanged<PageRecord> onOpen,
-  ) {
-    final children = _pages.where((page) => page.parentId == parentId).toList()
-      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-    return [
-      for (final page in children) ...[
-        ListTile(
-          dense: true,
-          contentPadding: EdgeInsets.only(left: 14 + depth * 14, right: 6),
-          selected: _openPage?.id == page.id,
-          leading: const Icon(Icons.description_outlined, size: 17),
-          title: Text(page.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          onTap: () => onOpen(page),
-          trailing: SizedBox(
-            width: 40,
-            child: PopupMenuButton<String>(
-              tooltip: 'Действия страницы',
-              padding: EdgeInsets.zero,
-              onSelected: (action) {
-                if (action == 'child') _createPage(parentId: page.id);
-                if (action == 'delete') _deletePage(page);
-                if (action == 'rename') _renamePage(page);
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'child', child: Text('Добавить подстраницу')),
-                PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-                PopupMenuItem(value: 'delete', child: Text('Удалить')),
-              ],
-              child: const Icon(Icons.more_horiz_rounded, size: 18),
-            ),
-          ),
-        ),
-        ..._pageTree(page.id, depth + 1, onOpen),
-      ],
-    ];
-  }
-
-  Widget _buildMain() {
-    if (_error != null) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.cloud_off_outlined,
-                size: 42,
-                color: Color(0xFF77777C),
-              ),
-              const SizedBox(height: 14),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _loadWorkspaces,
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Повторить'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    final page = _openPage;
-    if (page != null) {
-      return PageEditorPage(
-        key: ValueKey(page.id),
-        page: page,
-        onBack: () => setState(() => _openPage = null),
-        onDeleted: () async {
-          setState(() => _openPage = null);
-          await _refreshPages();
-        },
-      );
-    }
-    final workspace = _selectedWorkspace;
-    if (workspace == null) {
-      return _EmptyWorkspaces(onCreate: _createWorkspace);
-    }
-    return _WorkspaceOverview(
-      workspace: workspace,
-      pages: _pages.where((page) => page.parentId == null).toList(),
-      onCreatePage: () => _createPage(),
-      onOpenPage: (page) => setState(() => _openPage = page),
-    );
-  }
-}
-
-class _WorkspaceOverview extends StatelessWidget {
-  const _WorkspaceOverview({
-    required this.workspace,
-    required this.pages,
-    required this.onCreatePage,
-    required this.onOpenPage,
-  });
-
-  final WorkspaceRecord workspace;
-  final List<PageRecord> pages;
-  final VoidCallback onCreatePage;
-  final ValueChanged<PageRecord> onOpenPage;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 920),
-        child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              workspace.name,
-              style: Theme.of(context).textTheme.headlineMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            if (workspace.description.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                workspace.description,
-                style: const TextStyle(color: Color(0xFF77777C)),
-              ),
-            ],
-            const SizedBox(height: 28),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Страницы',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                FilledButton.icon(
-                  onPressed: onCreatePage,
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Новая страница'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Expanded(
-              child: pages.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.article_outlined,
-                            size: 45,
-                            color: Color(0xFF9A9A9E),
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'Здесь пока пусто. Создайте страницу и добавьте блоки.',
-                          ),
-                          const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            onPressed: onCreatePage,
-                            icon: const Icon(Icons.add_rounded),
-                            label: const Text('Создать страницу'),
-                          ),
-                        ],
-                      ),
-                    )
-                  : ListView.separated(
-                      itemCount: pages.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        final page = pages[index];
-                        return Card(
-                          elevation: 0,
-                          color: Colors.white,
-                          child: ListTile(
-                            leading: const Icon(Icons.description_outlined),
-                            title: Text(page.title),
-                            subtitle: const Text(
-                              'Открыть страницу и редактировать блоки',
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => onOpenPage(page),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-        ),
-      ),
-    ),
-  );
-}
-
-class _EmptyWorkspaces extends StatelessWidget {
-  const _EmptyWorkspaces({required this.onCreate});
-  final VoidCallback onCreate;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(
-          Icons.work_outline_rounded,
-          size: 50,
-          color: Color(0xFF77777C),
-        ),
-        const SizedBox(height: 15),
-        const Text(
-          'Создайте рабочее пространство',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 8),
-        const Text('В нём будут храниться страницы и блоки.'),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: onCreate,
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('Создать пространство'),
-        ),
-      ],
-    ),
   );
 }

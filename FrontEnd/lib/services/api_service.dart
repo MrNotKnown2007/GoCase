@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/editor_models.dart';
 
@@ -32,6 +33,12 @@ class UserProfile {
 class ApiService {
   ApiService._();
   static final ApiService instance = ApiService._();
+
+  @visibleForTesting
+  void useTestTransport(HttpClientAdapter adapter) {
+    clearSession();
+    _dio.httpClientAdapter = adapter;
+  }
 
   final Dio _dio = Dio(
     BaseOptions(
@@ -143,16 +150,18 @@ class ApiService {
     required String method,
     Object? data,
     Map<String, dynamic>? queryParameters,
+    ResponseType? responseType,
   }) async {
     final version = _sessionVersion;
     final token = _accessToken;
     if (token == null || _loggingOut) throw StateError('No active session');
     Future<Response<T>> send(String access) => _dio.request<T>(
       path,
-      data: data,
+      data: data is FormData ? data.clone() : data,
       queryParameters: queryParameters,
       options: Options(
         method: method,
+        responseType: responseType,
         headers: {'Authorization': 'Bearer $access'},
       ),
     );
@@ -195,8 +204,9 @@ class ApiService {
       '/users/me',
       method: 'GET',
     );
-    if (version != _sessionVersion || _loggingOut)
+    if (version != _sessionVersion || _loggingOut) {
       throw StateError('Session changed');
+    }
     final profile = UserProfile.fromJson(response.data!);
     currentUser = profile;
     return profile;
@@ -285,10 +295,7 @@ class ApiService {
     final response = await authorizedRequest<Map<String, dynamic>>(
       '/workspaces/$id',
       method: 'PATCH',
-      data: {
-        if (name != null) 'name': name,
-        if (description != null) 'description': description,
-      },
+      data: {'name': ?name, 'description': ?description},
     );
     return WorkspaceRecord.fromJson(response.data!);
   }
