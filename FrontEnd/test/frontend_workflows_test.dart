@@ -35,6 +35,9 @@ class FakeApi implements HttpClientAdapter {
   ];
   bool failSave = false;
   bool restored = false;
+  bool nested = false;
+  bool deleted = false;
+  bool failCell = false;
   final page = {
     'id': 'p',
     'workspace_id': 'w',
@@ -86,11 +89,19 @@ class FakeApi implements HttpClientAdapter {
         {'id': 'w', 'name': 'Пространство', 'role': 'owner'},
       ];
     } else if (o.path == '/workspaces/w/pages') {
-      data = [
-        page,
-        {...page, 'id': 'p2', 'title': 'Второй документ'},
-        if (restored) {...page, 'id': 'restored', 'title': 'Восстановленная'},
-      ];
+      data = deleted
+          ? []
+          : [
+              page,
+              {
+                ...page,
+                'id': 'p2',
+                'title': 'Второй документ',
+                if (nested) 'parent_id': 'p',
+              },
+              if (restored)
+                {...page, 'id': 'restored', 'title': 'Восстановленная'},
+            ];
     } else if (o.path == '/workspaces/w/members') {
       data = [
         {
@@ -101,8 +112,16 @@ class FakeApi implements HttpClientAdapter {
         },
       ];
     } else if (o.path == '/pages/p' || o.path == '/pages/p2') {
+      if (o.method == 'DELETE' && o.path == '/pages/p') deleted = true;
       if (o.method == 'PATCH') page.addAll(Map<String, dynamic>.from(o.data));
-      data = {...page, 'id': o.path.split('/').last};
+      data = {
+        ...page,
+        'id': o.path.split('/').last,
+        if (nested && o.path == '/pages/p2') ...{
+          'parent_id': 'p',
+          'title': 'Второй документ',
+        },
+      };
     } else if (o.path.endsWith('/blocks/order')) {
       final ids = List<String>.from(o.data['block_ids']);
       blocks.sort(
@@ -134,7 +153,11 @@ class FakeApi implements HttpClientAdapter {
       if (o.method == 'PATCH') table.addAll(Map<String, dynamic>.from(o.data));
       data = table;
     } else if (o.path.contains('/cells/')) {
-      table['rows'][0]['cells'][o.path.split('/').last] = o.data['value'];
+      if (failCell) {
+        status = 503;
+      } else {
+        table['rows'][0]['cells'][o.path.split('/').last] = o.data['value'];
+      }
       data = {};
     } else if (o.path == '/pages/p/restore') {
       restored = true;
@@ -199,7 +222,7 @@ void main() {
   Widget editor({String role = 'owner'}) => PageEditorPage(
     page: PageRecord.fromJson({...api.page, 'role': role}),
     onBack: () {},
-    onDeleted: () {},
+    onDeleteRequested: () {},
   );
 
   testWidgets(
@@ -590,7 +613,7 @@ void main() {
       PageEditorPage(
         page: PageRecord.fromJson(api.page),
         onBack: () {},
-        onDeleted: () {},
+        onDeleteRequested: () {},
         children: [
           PageRecord.fromJson({
             ...api.page,
@@ -616,7 +639,7 @@ void main() {
       PageEditorPage(
         page: PageRecord.fromJson(api.page),
         onBack: () {},
-        onDeleted: () {},
+        onDeleteRequested: () {},
       ),
     );
     expect(find.text('•'), findsNWidgets(3));
@@ -640,7 +663,7 @@ void main() {
       PageEditorPage(
         page: PageRecord.fromJson(api.page),
         onBack: () {},
-        onDeleted: () {},
+        onDeleteRequested: () {},
       ),
     );
     expect(tester.getSize(find.byType(TableEditor)).width, greaterThan(900));
@@ -651,4 +674,78 @@ void main() {
     expect(api.table['rows'][0]['cells']['c1'], 7);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('parent deletion waits for unsaved child edits', (tester) async {
+    api.nested = true;
+    await mount(
+      tester,
+      WorkspaceHomePage(
+        profile: ApiService.instance.currentUser!,
+        onLogout: (_) async {},
+      ),
+    );
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> deleteParent() async {
+      await tap(find.byTooltip('Страница'));
+      await tap(find.text('Переместить в корзину'));
+      await tap(find.text('Подтвердить'));
+    }
+
+    await tap(find.text('Документ'));
+    await tap(find.text('Второй документ').first);
+    api.failSave = true;
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Первый блок'),
+      'Не терять',
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.text('Не сохранено'), findsOneWidget);
+    await tap(find.text('Документ').first);
+    await deleteParent();
+    expect(api.deleted, isFalse);
+    expect(api.calls.where((o) => o.method == 'DELETE'), isEmpty);
+    await tap(find.text('Второй документ').first);
+    expect(find.text('Не терять'), findsOneWidget);
+    api.failSave = false;
+    await tap(find.text('Документ').first);
+    await deleteParent();
+    expect(api.blocks.first['content']['text'], 'Не терять');
+    expect(api.deleted, isTrue);
+    expect(find.byType(PageEditorPage, skipOffstage: false), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'cell draft survives a failed write and retries without retyping',
+    (tester) async {
+      await mount(
+        tester,
+        TableEditor(tableId: 't', writable: true, onChanged: () {}),
+      );
+      api.failCell = true;
+      await tester.enterText(find.byKey(const ValueKey('cell-c1')), '377');
+      await tester.pump(const Duration(milliseconds: 650));
+      await tester.pumpAndSettle();
+      expect(api.table['rows'][0]['cells']['c1'], 2);
+      expect(find.textContaining('Нажмите для повтора'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('cell-c1')))
+            .controller!
+            .text,
+        '377',
+      );
+      api.failCell = false;
+      await tester.tap(find.textContaining('Нажмите для повтора'));
+      await tester.pumpAndSettle();
+      expect(api.table['rows'][0]['cells']['c1'], 377);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(api.calls.where((o) => o.path.contains('/cells/')), hasLength(2));
+    },
+  );
 }

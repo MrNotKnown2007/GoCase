@@ -32,6 +32,7 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   List<PageRecord> _pages = [], _opened = [];
   WorkspaceRecord? _workspace;
   String? _active;
+  bool _deleting = false;
   bool _library = false, _split = false, _busy = false;
   int _loadVersion = 0;
   String? _error;
@@ -213,7 +214,11 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   }
 
   Future<void> _pageAction(PageRecord p, String action) async {
-    if (!await _saveEditors() || !mounted) return;
+    if (_deleting ||
+        (action != 'delete' && !await _saveEditors()) ||
+        !mounted) {
+      return;
+    }
     await _run(() async {
       if (action == 'child') {
         await _createPage(parent: p);
@@ -286,13 +291,23 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
         )) {
           return;
         }
-        await _api.deletePage(p.id);
-        if (mounted) {
+        if (!mounted || _deleting) return;
+        FocusScope.of(context).unfocus();
+        setState(() => _deleting = true);
+        try {
+          // The server deletes the entire subtree, including open child tabs.
+          if (!await _saveEditors() || !mounted) return;
+          await _api.deletePage(p.id);
+          if (!mounted) return;
           setState(() {
             _opened.removeWhere((v) => v.id == p.id);
             if (_active == p.id) _active = null;
           });
+          await _load(workspaceId: p.workspaceId);
+        } finally {
+          if (mounted) setState(() => _deleting = false);
         }
+        return;
       }
       await _load();
     });
@@ -685,13 +700,7 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
                               onOpenPage: _open,
                               onChanged: _renamed,
                               onBack: () => setState(() => _active = null),
-                              onDeleted: () {
-                                setState(() {
-                                  _opened.removeWhere((v) => v.id == p.id);
-                                  _active = null;
-                                });
-                                _load();
-                              },
+                              onDeleteRequested: () => _pageAction(p, 'delete'),
                             ),
                           ),
                         ),
@@ -709,15 +718,18 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (_, bounds) {
       final compact = bounds.maxWidth < 850;
-      return Scaffold(
-        key: _scaffold,
-        appBar: compact ? AppBar(title: const Text('GoCase')) : null,
-        drawer: compact ? Drawer(child: SafeArea(child: _sidebar())) : null,
-        body: Row(
-          children: [
-            if (!compact) SizedBox(width: 270, child: _sidebar()),
-            Expanded(child: _content()),
-          ],
+      return AbsorbPointer(
+        absorbing: _deleting,
+        child: Scaffold(
+          key: _scaffold,
+          appBar: compact ? AppBar(title: const Text('GoCase')) : null,
+          drawer: compact ? Drawer(child: SafeArea(child: _sidebar())) : null,
+          body: Row(
+            children: [
+              if (!compact) SizedBox(width: 270, child: _sidebar()),
+              Expanded(child: _content()),
+            ],
+          ),
         ),
       );
     },
