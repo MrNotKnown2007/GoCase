@@ -535,7 +535,10 @@ async def rename_column(table_id: UUID, column_id: UUID, body: ColumnUpdate, db:
         definition = ColumnCreate(name=changes.get('name', c.name), type=target_type, options=options)
     except ValueError:
         fail(422, 'Проверьте тип столбца и варианты выбора.')
-    cells = (await db.scalars(select(TableCell).where(TableCell.column_id == c.id, TableCell.table_id == table_id))).all()
+    # Renaming alone does not require reading or converting every cell.
+    cells = []
+    if definition.type != c.type or definition.options != c.options:
+        cells = (await db.scalars(select(TableCell).where(TableCell.column_id == c.id, TableCell.table_id == table_id))).all()
     converted = []
     for cell in cells:
         value = cell.value
