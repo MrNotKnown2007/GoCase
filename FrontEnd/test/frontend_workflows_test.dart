@@ -294,23 +294,17 @@ void main() {
         tester,
         TableEditor(tableId: 't', writable: true, onChanged: () {}),
       );
-      await tester.tap(find.text('2'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'abc');
-      await tester.tap(find.text('Сохранить'));
-      await tester.pump();
-      expect(find.text('Введите конечное число'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), '3,5');
-      await tester.tap(find.text('Сохранить'));
+      await tester.enterText(find.byKey(const ValueKey('cell-c1')), 'abc');
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(find.textContaining('Введите конечное число'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('cell-c1')), '3,5');
+      await tester.pump(const Duration(milliseconds: 650));
       await tester.pumpAndSettle();
       expect(api.table['rows'][0]['cells']['c1'], 3.5);
-      await tester.tap(find.text('В работе'));
-      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
       await tester.tap(find.byType(DropdownButton<String>));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Готово').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Сохранить'));
       await tester.pumpAndSettle();
       expect(api.table['rows'][0]['cells']['c2'], 'Готово');
       expect(tester.takeException(), isNull);
@@ -485,19 +479,13 @@ void main() {
       tester,
       TableEditor(tableId: 't', writable: true, onChanged: () {}),
     );
-    await tester.tap(find.text('2026-12-18'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(OutlinedButton));
+    await tester.tap(find.byKey(const ValueKey('cell-c3')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('19').last);
     await tester.tap(find.text('ОК'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сохранить'));
-    await tester.pumpAndSettle();
     expect(api.table['rows'][0]['cells']['c3'], '2026-12-19');
-    await tester.tap(find.text('2026-12-19'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Очистить'));
+    await tester.tap(find.byTooltip('Очистить дату'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(api.calls.where((r) => r.path.contains('/cells/')).last.data, {
@@ -595,4 +583,72 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('subpages open from page body', (tester) async {
+    String? opened;
+    await mount(
+      tester,
+      PageEditorPage(
+        page: PageRecord.fromJson(api.page),
+        onBack: () {},
+        onDeleted: () {},
+        children: [
+          PageRecord.fromJson({
+            ...api.page,
+            'id': 'child',
+            'title': 'Дочерняя страница',
+            'parent_id': 'p',
+          }),
+        ],
+        onOpenPage: (id) => opened = id,
+      ),
+    );
+    await tester.tap(find.text('Дочерняя страница'));
+    expect(opened, 'child');
+  });
+
+  testWidgets('list has a bullet for each item and Enter adds another', (
+    tester,
+  ) async {
+    api.blocks[0]['type'] = 'list';
+    api.blocks[0]['content'] = {'text': 'Один\nДва\nТри'};
+    await mount(
+      tester,
+      PageEditorPage(
+        page: PageRecord.fromJson(api.page),
+        onBack: () {},
+        onDeleted: () {},
+      ),
+    );
+    expect(find.text('•'), findsNWidgets(3));
+    await tester.tap(find.text('Два'));
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pumpAndSettle();
+    expect(find.text('•'), findsNWidgets(4));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(api.blocks[0]['content']['text'], 'Один\nДва\n\nТри');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('table uses full width and edits cells without dialog', (
+    tester,
+  ) async {
+    api.blocks[0]['type'] = 'table';
+    api.blocks[0]['table_id'] = 't';
+    await mount(
+      tester,
+      PageEditorPage(
+        page: PageRecord.fromJson(api.page),
+        onBack: () {},
+        onDeleted: () {},
+      ),
+    );
+    expect(tester.getSize(find.byType(TableEditor)).width, greaterThan(900));
+    await tester.enterText(find.byKey(const ValueKey('cell-c1')), '7');
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pumpAndSettle();
+    expect(api.table['rows'][0]['cells']['c1'], 7);
+    expect(tester.takeException(), isNull);
+  });
 }

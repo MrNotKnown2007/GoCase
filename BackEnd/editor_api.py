@@ -12,7 +12,7 @@ from db import User, get_async_session
 from users import current_active_user
 from editor_models import Workspace, Membership, Page, Favorite, Block, PageTable, TableColumn, TableRow, TableCell, StoredFile, PageVisit, FileActivity, PageGrant, PageVersion, VersionFile, now
 from editor_schemas import (WorkspaceCreate, WorkspaceUpdate, Invite, RoleUpdate, PageCreate, PageUpdate,
-                            PageMove, BlockCreate, BlockUpdate, BlockOrder, TableCreate, ColumnCreate, Rename, CellUpdate, TableUpdate, TableAppearance)
+                            PageMove, BlockCreate, BlockUpdate, BlockOrder, TableCreate, ColumnCreate, ColumnUpdate, Rename, CellUpdate, TableUpdate, TableAppearance)
 
 from file_storage import discard
 from page_history import ensure_baseline, record_version, save_content
@@ -524,11 +524,37 @@ async def in_table(db, model, item_id, table_id):
 
 
 @router.patch('/tables/{table_id}/columns/{column_id}')
-async def rename_column(table_id: UUID, column_id: UUID, body: Rename, db: Session, user: Actor):
+async def rename_column(table_id: UUID, column_id: UUID, body: ColumnUpdate, db: Session, user: Actor):
     _, p = await table_access(db, table_id, user, 'editor')
     c = await in_table(db, TableColumn, column_id, table_id)
     await ensure_baseline(db, p)
-    c.name = body.name
+    changes = body.model_dump(exclude_unset=True)
+    target_type = changes.get('type', c.type)
+    options = changes.get('options', c.options if target_type == c.type else [])
+    try:
+        definition = ColumnCreate(name=changes.get('name', c.name), type=target_type, options=options)
+    except ValueError:
+        fail(422, 'Проверьте тип столбца и варианты выбора.')
+    cells = (await db.scalars(select(TableCell).where(TableCell.column_id == c.id, TableCell.table_id == table_id))).all()
+    converted = []
+    for cell in cells:
+        value = cell.value
+        if value is not None and target_type != c.type:
+            if target_type == 'text':
+                value = str(value)
+            elif target_type == 'number' and isinstance(value, str):
+                try:
+                    value = float(value.replace(',', '.'))
+                except ValueError:
+                    fail(422, 'Столбец содержит значения, которые нельзя преобразовать в число.')
+        try:
+            validate_cell(definition, value)
+        except HTTPException:
+            fail(422, 'Значения столбца несовместимы с новым типом или вариантами выбора. Сначала исправьте ячейки.')
+        converted.append(value)
+    c.name, c.type, c.options = definition.name, definition.type, definition.options
+    for cell, value in zip(cells, converted):
+        cell.value = value
     await save_content(db, p, user)
     return data(c)
 

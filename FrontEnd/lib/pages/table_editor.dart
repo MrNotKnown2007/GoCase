@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../services/editor_service.dart';
@@ -15,10 +18,26 @@ class TableEditor extends StatefulWidget {
   final bool writable;
   final VoidCallback onChanged;
   @override
-  State<TableEditor> createState() => _TableEditorState();
+  State<TableEditor> createState() => TableEditorState();
 }
 
-class _TableEditorState extends State<TableEditor> {
+class TableEditorState extends State<TableEditor> {
+  final _cellKeys = <String, GlobalKey<_InlineCellState>>{};
+  final _horizontal = ScrollController();
+  Future<bool> savePending() async {
+    for (final key in _cellKeys.values.toList()) {
+      if (key.currentState != null && !await key.currentState!.save())
+        return false;
+    }
+    return true;
+  }
+
+  @override
+  void dispose() {
+    _horizontal.dispose();
+    super.dispose();
+  }
+
   Map<String, dynamic>? _table;
   bool _busy = false;
   String? _error;
@@ -47,6 +66,7 @@ class _TableEditorState extends State<TableEditor> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      if (!await savePending()) return;
       await work();
       await _load();
       widget.onChanged();
@@ -98,29 +118,22 @@ class _TableEditorState extends State<TableEditor> {
       value is String && RegExp(r'^#[a-fA-F0-9]{6}$').hasMatch(value)
       ? Color(int.parse('FF${value.substring(1)}', radix: 16))
       : null;
-  Future<void> _editCell(Map row, Map column) async {
-    if (!widget.writable || _busy) return;
-    final result = await showDialog<({dynamic value})>(
-      context: context,
-      builder: (_) => _CellDialog(
-        column: column,
-        value: (row['cells'] as Map)[column['id']],
-      ),
-    );
-    if (result != null) {
-      await _run(
-        () => _api.updateCell(
-          widget.tableId,
-          row['id'],
-          column['id'],
-          result.value,
-        ),
-      );
-    }
-  }
-
   Future<void> _columnAction(Map column, String action) async {
-    if (action == 'rename') {
+    if (action == 'type') {
+      final definition = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (_) => _ColumnDialog(initial: column),
+      );
+      if (definition != null) {
+        await _run(() async {
+          await DocumentApi.request(
+            '/tables/${widget.tableId}/columns/${column['id']}',
+            method: 'PATCH',
+            data: definition,
+          );
+        });
+      }
+    } else if (action == 'rename') {
       final name = await askText(
         context,
         'Название столбца',
@@ -222,108 +235,154 @@ class _TableEditorState extends State<TableEditor> {
               ],
             ],
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              dataTextStyle: textStyle,
-              headingTextStyle: textStyle.copyWith(fontWeight: FontWeight.bold),
-              dataRowMinHeight: height,
-              dataRowMaxHeight: height,
-              headingRowColor: WidgetStatePropertyAll(
-                _color(appearance['header_background_color']),
-              ),
-              border: appearance['show_borders'] == false
-                  ? null
-                  : TableBorder.all(
-                      color:
-                          _color(appearance['border_color']) ??
-                          const Color(0xFFE0E0E0),
-                    ),
-              columns: [
-                for (final c in columns)
-                  DataColumn(
-                    label: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(c['name']),
-                        if (widget.writable)
-                          PopupMenuButton<String>(
-                            tooltip: 'Столбец',
-                            padding: EdgeInsets.zero,
-                            onSelected: (a) => _columnAction(c, a),
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                value: 'rename',
-                                child: Text('Переименовать'),
+          LayoutBuilder(
+            builder: (context, bounds) {
+              final width = math.max(
+                bounds.maxWidth,
+                columns.length * 170.0 + 80,
+              );
+              final cellWidth = (width - 80) / math.max(1, columns.length) - 24;
+              return Scrollbar(
+                controller: _horizontal,
+                thumbVisibility: true,
+                scrollbarOrientation: ScrollbarOrientation.bottom,
+                child: SingleChildScrollView(
+                  controller: _horizontal,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: SizedBox(
+                    width: width,
+                    child: DataTable(
+                      columnSpacing: 12,
+                      horizontalMargin: 12,
+                      dataTextStyle: textStyle,
+                      headingTextStyle: textStyle.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                      dataRowMinHeight: height,
+                      dataRowMaxHeight: math.max(height, 100),
+                      headingRowColor: WidgetStatePropertyAll(
+                        _color(appearance['header_background_color']),
+                      ),
+                      border: appearance['show_borders'] == false
+                          ? null
+                          : TableBorder.all(
+                              color:
+                                  _color(appearance['border_color']) ??
+                                  const Color(0xFFE0E0E0),
+                            ),
+                      columns: [
+                        for (final c in columns)
+                          DataColumn(
+                            label: SizedBox(
+                              width: cellWidth,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      c['name'],
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (widget.writable)
+                                    PopupMenuButton<String>(
+                                      tooltip: 'Столбец',
+                                      padding: EdgeInsets.zero,
+                                      onSelected: (a) => _columnAction(c, a),
+                                      itemBuilder: (_) => const [
+                                        PopupMenuItem(
+                                          value: 'type',
+                                          child: Text('Тип и параметры'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'rename',
+                                          child: Text('Переименовать'),
+                                        ),
+                                        PopupMenuItem(
+                                          value: 'delete',
+                                          child: Text('Удалить'),
+                                        ),
+                                      ],
+                                    ),
+                                ],
                               ),
-                              PopupMenuItem(
-                                value: 'delete',
-                                child: Text('Удалить'),
+                            ),
+                          ),
+                        const DataColumn(label: Text('№')),
+                      ],
+                      rows: [
+                        for (var index = 0; index < rows.length; index++)
+                          DataRow(
+                            color: appearance['striped'] == true && index.isOdd
+                                ? WidgetStatePropertyAll(
+                                    Colors.grey.withValues(alpha: .1),
+                                  )
+                                : null,
+                            cells: [
+                              for (final c in columns)
+                                DataCell(
+                                  SizedBox(
+                                    width: cellWidth,
+                                    child: _InlineCell(
+                                      key: _cellKeys.putIfAbsent(
+                                        '${rows[index]['id']}/${c['id']}',
+                                        () => GlobalKey<_InlineCellState>(),
+                                      ),
+                                      column: c,
+                                      value: rows[index]['cells'][c['id']],
+                                      writable: widget.writable && !_busy,
+                                      style: textStyle,
+                                      onSave: (value) async {
+                                        await _api.updateCell(
+                                          widget.tableId,
+                                          rows[index]['id'],
+                                          c['id'],
+                                          value,
+                                        );
+                                        rows[index]['cells'][c['id']] = value;
+                                        widget.onChanged();
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              DataCell(
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text('${index + 1}'),
+                                    if (widget.writable)
+                                      IconButton(
+                                        tooltip: 'Удалить строку',
+                                        icon: const Icon(Icons.close, size: 16),
+                                        onPressed: _busy
+                                            ? null
+                                            : () async {
+                                                if (await confirm(
+                                                  context,
+                                                  'Удалить строку?',
+                                                  'Все ячейки этой строки будут удалены.',
+                                                )) {
+                                                  await _run(
+                                                    () => _api.deleteTableRow(
+                                                      widget.tableId,
+                                                      rows[index]['id'],
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                      ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
                       ],
                     ),
                   ),
-                const DataColumn(label: Text('№')),
-              ],
-              rows: [
-                for (var index = 0; index < rows.length; index++)
-                  DataRow(
-                    color: appearance['striped'] == true && index.isOdd
-                        ? WidgetStatePropertyAll(
-                            Colors.grey.withValues(alpha: .1),
-                          )
-                        : null,
-                    cells: [
-                      for (final c in columns)
-                        DataCell(
-                          SizedBox(
-                            width: 135,
-                            child: Text(
-                              (rows[index]['cells'][c['id']] ?? '—').toString(),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          showEditIcon: widget.writable,
-                          onTap: widget.writable
-                              ? () => _editCell(rows[index], c)
-                              : null,
-                        ),
-                      DataCell(
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('${index + 1}'),
-                            if (widget.writable)
-                              IconButton(
-                                tooltip: 'Удалить строку',
-                                icon: const Icon(Icons.close, size: 16),
-                                onPressed: _busy
-                                    ? null
-                                    : () async {
-                                        if (await confirm(
-                                          context,
-                                          'Удалить строку?',
-                                          'Все ячейки этой строки будут удалены.',
-                                        )) {
-                                          await _run(
-                                            () => _api.deleteTableRow(
-                                              widget.tableId,
-                                              rows[index]['id'],
-                                            ),
-                                          );
-                                        }
-                                      },
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -332,14 +391,22 @@ class _TableEditorState extends State<TableEditor> {
 }
 
 class _ColumnDialog extends StatefulWidget {
-  const _ColumnDialog();
+  const _ColumnDialog({this.initial});
+  final Map? initial;
   @override
   State<_ColumnDialog> createState() => _ColumnDialogState();
 }
 
 class _ColumnDialogState extends State<_ColumnDialog> {
   final _name = TextEditingController(), _options = TextEditingController();
-  String _type = 'text';
+  late String _type = widget.initial?['type'] ?? 'text';
+  @override
+  void initState() {
+    super.initState();
+    _name.text = widget.initial?['name'] ?? '';
+    _options.text = (widget.initial?['options'] as List? ?? []).join('\n');
+  }
+
   String? _error;
   @override
   void dispose() {
@@ -362,13 +429,13 @@ class _ColumnDialogState extends State<_ColumnDialog> {
     Navigator.pop(context, <String, dynamic>{
       'name': _name.text.trim(),
       'type': _type,
-      if (_type == 'select') 'options': options,
+      'options': _type == 'select' ? options : <String>[],
     });
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Новый столбец'),
+    title: Text(widget.initial == null ? 'Новый столбец' : 'Параметры столбца'),
     content: SizedBox(
       width: 400,
       child: SingleChildScrollView(
@@ -410,116 +477,207 @@ class _ColumnDialogState extends State<_ColumnDialog> {
         onPressed: () => Navigator.pop(context),
         child: const Text('Отмена'),
       ),
-      FilledButton(onPressed: _save, child: const Text('Добавить')),
+      FilledButton(
+        onPressed: _save,
+        child: Text(widget.initial == null ? 'Добавить' : 'Сохранить'),
+      ),
     ],
   );
 }
 
-class _CellDialog extends StatefulWidget {
-  const _CellDialog({required this.column, required this.value});
+class _InlineCell extends StatefulWidget {
+  const _InlineCell({
+    super.key,
+    required this.column,
+    required this.value,
+    required this.writable,
+    required this.onSave,
+    required this.style,
+  });
   final Map column;
   final dynamic value;
+  final bool writable;
+  final TextStyle style;
+  final Future<void> Function(dynamic) onSave;
   @override
-  State<_CellDialog> createState() => _CellDialogState();
+  State<_InlineCell> createState() => _InlineCellState();
 }
 
-class _CellDialogState extends State<_CellDialog> {
+class _InlineCellState extends State<_InlineCell> {
   late final _text = TextEditingController(
     text: widget.value?.toString() ?? '',
   );
+  final _focus = FocusNode();
+  late String _saved = _text.text;
   String? _error;
+  Timer? _timer;
+  Future<bool>? _saving;
+  @override
+  void initState() {
+    super.initState();
+    _saved = _text.text;
+    _focus.addListener(() {
+      if (!_focus.hasFocus) save();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineCell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_text.text == _saved && !_focus.hasFocus) {
+      _saved = widget.value?.toString() ?? '';
+      _text.text = _saved;
+    }
+  }
+
   @override
   void dispose() {
+    _timer?.cancel();
+    _focus.dispose();
     _text.dispose();
     super.dispose();
   }
 
-  void _save() {
-    dynamic value = _text.text;
-    if (_text.text.isEmpty) {
-      value = null;
-    } else if (widget.column['type'] == 'number') {
-      value = num.tryParse(_text.text.replaceAll(',', '.'));
+  Future<bool> save() async {
+    _timer?.cancel();
+    if (_saving != null) {
+      await _saving;
+    }
+    if (!mounted || _text.text == _saved) return true;
+    final future = _send();
+    _saving = future;
+    final ok = await future;
+    if (identical(_saving, future)) _saving = null;
+    return ok;
+  }
+
+  Future<bool> _send() async {
+    final text = _text.text;
+    dynamic value = text.isEmpty ? null : text;
+    if (value != null && widget.column['type'] == 'number') {
+      value = num.tryParse(text.replaceAll(',', '.'));
       if (value == null || !(value as num).isFinite) {
         setState(() => _error = 'Введите конечное число');
-        return;
+        return false;
       }
     }
-    Navigator.pop(context, (value: value));
+    try {
+      await widget.onSave(value);
+      if (mounted)
+        setState(() {
+          _saved = text;
+          _error = null;
+        });
+      return true;
+    } catch (e) {
+      if (mounted) setState(() => _error = errorText(e));
+      return false;
+    }
+  }
+
+  void changed(String value) {
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 600), save);
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.column['name']),
-    content: SizedBox(
-      width: 350,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (widget.column['type'] == 'select')
-            DropdownButton<String>(
-              isExpanded: true,
-              value: (widget.column['options'] as List).contains(_text.text)
-                  ? _text.text
-                  : null,
-              hint: const Text('Выберите значение'),
-              items: [
-                for (final option in widget.column['options'])
-                  DropdownMenuItem(
-                    value: option as String,
-                    child: Text(option),
+  Widget build(BuildContext context) {
+    final type = widget.column['type'];
+    if (!widget.writable)
+      return Text(widget.value?.toString() ?? '—', style: widget.style);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (type == 'select')
+          DropdownButton<String>(
+            isExpanded: true,
+            value: (widget.column['options'] as List).contains(_text.text)
+                ? _text.text
+                : '',
+            items: [
+              const DropdownMenuItem(value: '', child: Text('—')),
+              for (final option in widget.column['options'])
+                DropdownMenuItem(
+                  value: option as String,
+                  child: Text(
+                    option,
+                    overflow: TextOverflow.ellipsis,
+                    style: widget.style,
                   ),
-              ],
-              onChanged: (v) => setState(() => _text.text = v!),
-            )
-          else if (widget.column['type'] == 'date')
-            OutlinedButton.icon(
-              icon: const Icon(Icons.calendar_today),
-              label: Text(_text.text.isEmpty ? 'Выбрать дату' : _text.text),
-              onPressed: () async {
-                final date = await showDatePicker(
-                  context: context,
-                  initialDate: DateTime.tryParse(_text.text) ?? DateTime.now(),
-                  firstDate: DateTime(1),
-                  lastDate: DateTime(9999, 12, 31),
-                );
-                if (date != null && mounted) {
-                  setState(
-                    () => _text.text =
-                        '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
-                  );
-                }
-              },
-            )
-          else
-            TextField(
-              controller: _text,
-              autofocus: true,
-              keyboardType: widget.column['type'] == 'number'
-                  ? const TextInputType.numberWithOptions(
-                      decimal: true,
-                      signed: true,
+                ),
+            ],
+            onChanged: (v) {
+              setState(() => _text.text = v ?? '');
+              save();
+            },
+          )
+        else
+          TextField(
+            key: ValueKey('cell-${widget.column['id']}'),
+            controller: _text,
+            focusNode: _focus,
+            style: widget.style,
+            readOnly: type == 'date',
+            decoration: InputDecoration(
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(
+                vertical: 8,
+                horizontal: 4,
+              ),
+              hintText: type == 'date' ? 'Выбрать дату' : '—',
+              suffixIcon: type == 'date' && _text.text.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Очистить дату',
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () {
+                        setState(() => _text.clear());
+                        save();
+                      },
                     )
-                  : TextInputType.text,
-              onSubmitted: (_) => _save(),
+                  : null,
             ),
-          if (_error != null)
-            Text(_error!, style: const TextStyle(color: Colors.red)),
-        ],
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
-      ),
-      TextButton(
-        onPressed: () => Navigator.pop(context, (value: null)),
-        child: const Text('Очистить'),
-      ),
-      FilledButton(onPressed: _save, child: const Text('Сохранить')),
-    ],
-  );
+            keyboardType: type == 'number'
+                ? const TextInputType.numberWithOptions(
+                    decimal: true,
+                    signed: true,
+                  )
+                : TextInputType.text,
+            onChanged: changed,
+            onSubmitted: (_) => save(),
+            onTap: type != 'date'
+                ? null
+                : () async {
+                    final date = await showDatePicker(
+                      context: context,
+                      initialDate:
+                          DateTime.tryParse(_text.text) ?? DateTime.now(),
+                      firstDate: DateTime(1),
+                      lastDate: DateTime(9999, 12, 31),
+                    );
+                    if (date != null && mounted) {
+                      setState(
+                        () => _text.text =
+                            '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
+                      );
+                      await save();
+                    }
+                  },
+          ),
+        if (_error != null)
+          InkWell(
+            onTap: save,
+            child: Text(
+              '$_error Нажмите для повтора.',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.red, fontSize: 11),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _AppearanceDialog extends StatefulWidget {
@@ -561,6 +719,7 @@ class _AppearanceDialogState extends State<_AppearanceDialog> {
               ],
               onChanged: (v) => _value['density'] = v,
             ),
+            const SizedBox(height: 16),
             SwitchListTile(
               title: const Text('Чередование строк'),
               value: _value['striped'] == true,
@@ -577,25 +736,28 @@ class _AppearanceDialogState extends State<_AppearanceDialog> {
               'header_background_color': 'Фон заголовков',
               'border_color': 'Границы',
             }.entries)
-              DropdownButtonFormField<String>(
-                initialValue: palette.containsKey(_value[e.key])
-                    ? _value[e.key]
-                    : '',
-                decoration: InputDecoration(labelText: e.value),
-                items: [
-                  const DropdownMenuItem(
-                    value: '',
-                    child: Text('По умолчанию'),
-                  ),
-                  for (final color in palette.entries)
-                    DropdownMenuItem(
-                      value: color.key,
-                      child: Text(color.value),
+              Padding(
+                padding: const EdgeInsets.only(top: 20),
+                child: DropdownButtonFormField<String>(
+                  initialValue: palette.containsKey(_value[e.key])
+                      ? _value[e.key]
+                      : '',
+                  decoration: InputDecoration(labelText: e.value),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('По умолчанию'),
                     ),
-                ],
-                onChanged: (v) {
-                  _value[e.key] = v == '' ? null : v;
-                },
+                    for (final color in palette.entries)
+                      DropdownMenuItem(
+                        value: color.key,
+                        child: Text(color.value),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    _value[e.key] = v == '' ? null : v;
+                  },
+                ),
               ),
           ],
         ),
