@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'session_store.dart' as storage;
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
@@ -31,7 +35,20 @@ class UserProfile {
 }
 
 class ApiService {
-  ApiService._();
+  ApiService._()
+    : _readSession = storage.readSession,
+      _writeSession = storage.writeSession;
+  @visibleForTesting
+  ApiService.forTesting(
+    HttpClientAdapter adapter, {
+    required String? Function() readSession,
+    required void Function(String?) writeSession,
+  }) : _readSession = readSession,
+       _writeSession = writeSession {
+    _dio.httpClientAdapter = adapter;
+  }
+  final String? Function() _readSession;
+  final void Function(String?) _writeSession;
   static final ApiService instance = ApiService._();
 
   @visibleForTesting
@@ -51,7 +68,7 @@ class ApiService {
     ),
   );
 
-  // Tokens stay in memory; no browser storage. One refresh at a time.
+  // sessionStorage survives reload in this tab; logout clears it. One refresh at a time.
   String? _accessToken;
   String? _refreshToken;
   Future<void>? _refreshInFlight;
@@ -98,6 +115,7 @@ class ApiService {
       _accessToken = token;
       _refreshToken = refresh;
       currentUser = profile;
+      _persistSession();
       return profile;
     } catch (_) {
       // A login that could not fetch the profile must not leave a usable session.
@@ -135,6 +153,7 @@ class ApiService {
       if (version != _sessionVersion) throw StateError('Session changed');
       _accessToken = response.data!['access_token'] as String;
       _refreshToken = response.data!['refresh_token'] as String;
+      _persistSession();
     } on DioException catch (e) {
       if (e.response?.statusCode == 401 && version == _sessionVersion) {
         clearSession();
@@ -254,7 +273,36 @@ class ApiService {
     }
   }
 
+  void _persistSession() => _writeSession(
+    jsonEncode({'access': _accessToken, 'refresh': _refreshToken}),
+  );
+
+  Future<UserProfile?> restoreSession() async {
+    if (_accessToken == null) {
+      final saved = _readSession();
+      if (saved == null) return null;
+      try {
+        final value = jsonDecode(saved) as Map;
+        _accessToken = value['access'] as String;
+        _refreshToken = value['refresh'] as String;
+      } catch (_) {
+        clearSession();
+        return null;
+      }
+    }
+    try {
+      return await getMe();
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        clearSession();
+        return null;
+      }
+      rethrow;
+    }
+  }
+
   void clearSession() {
+    _writeSession(null);
     _sessionVersion++;
     _accessToken = null;
     _refreshToken = null;

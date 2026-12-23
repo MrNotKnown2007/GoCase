@@ -88,9 +88,52 @@ class GocaseApp extends StatelessWidget {
       ),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [Locale('ru'), Locale('en')],
-      home: const LoginPage(),
+      home: const SessionGate(),
     );
   }
+}
+
+class SessionGate extends StatefulWidget {
+  const SessionGate({super.key});
+  @override
+  State<SessionGate> createState() => _SessionGateState();
+}
+
+class _SessionGateState extends State<SessionGate> {
+  late Future<UserProfile?> _session = ApiService.instance.restoreSession();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<UserProfile?>(
+    future: _session,
+    builder: (context, result) {
+      if (result.connectionState != ConnectionState.done) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (result.hasError) {
+        return Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Не удалось проверить сессию. Проверьте соединение с сервером.',
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _session = ApiService.instance.restoreSession();
+                  }),
+                  child: const Text('Повторить'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      final profile = result.data;
+      return profile == null
+          ? const LoginPage()
+          : WorkspaceHomePage(profile: profile, onLogout: _logoutFromWorkspace);
+    },
+  );
 }
 
 class LoginPage extends StatefulWidget {

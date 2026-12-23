@@ -133,6 +133,12 @@ class ColumnCreate(Input):
             raise ValueError('Options are only supported by select')
         return self
 
+class ColumnUpdate(PatchInput):
+    name: Name | None = None
+    type: ColumnType | None = None
+    options: list[Name] | None = Field(default=None, max_length=200)
+
+
 class TableCreate(Input):
     name: Name
     columns: list[ColumnCreate] = Field(default_factory=list, max_length=100)

@@ -57,11 +57,46 @@ async_session_maker = async_sessionmaker(
 )
 
 
+def upgrade_legacy_sqlite_cells(conn):
+    """Backfill the table reference in old local DBs without rebuilding tables.
+
+    PostgreSQL uses Alembic 0004. SQLite create_all cannot add this column to
+    an existing table; missing it also breaks version snapshots on every edit.
+    """
+    inspector = inspect(conn)
+    if not inspector.has_table("table_cells"):
+        return
+    if "table_id" in {column["name"] for column in inspector.get_columns("table_cells")}:
+        return
+    invalid = conn.exec_driver_sql("""
+        SELECT COUNT(*) FROM table_cells AS cell
+        LEFT JOIN table_rows AS r ON r.id = cell.row_id
+        LEFT JOIN table_columns AS c ON c.id = cell.column_id
+        WHERE r.id IS NULL OR c.id IS NULL
+           OR r.table_id IS NULL OR c.table_id IS NULL
+           OR r.table_id <> c.table_id
+    """).scalar_one()
+    if invalid:
+        raise RuntimeError(
+            "Cannot upgrade local table_cells: orphaned or cross-table cells. "
+            "Repair the references before restarting; no cells were changed."
+        )
+    conn.exec_driver_sql("ALTER TABLE table_cells ADD COLUMN table_id CHAR(32)")
+    conn.exec_driver_sql("""
+        UPDATE table_cells SET table_id = (
+            SELECT table_id FROM table_rows WHERE table_rows.id = table_cells.row_id
+        )
+    """)
+    conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_table_cells_table_id ON table_cells (table_id)")
+    conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_table_cells_column_table ON table_cells (column_id, table_id)")
+
+
 async def create_db_and_tables():
     async with engine.begin() as conn:
         # SQLite is a local development fallback, not the Alembic production DB.
         # Upgrade an existing local pages table without discarding user data.
         if engine.dialect.name == "sqlite":
+            await conn.run_sync(upgrade_legacy_sqlite_cells)
             pages_columns = await conn.run_sync(
                 lambda c: {x["name"] for x in inspect(c).get_columns("pages")}
                 if inspect(c).has_table("pages") else set()

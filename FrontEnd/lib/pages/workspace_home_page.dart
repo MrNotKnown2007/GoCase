@@ -338,7 +338,14 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
             for (final i in items)
               ListTile(
                 title: Text(i['workspace_name']),
-                subtitle: Text(i['role']),
+                subtitle: Text(
+                  {
+                        'owner': 'Владелец',
+                        'editor': 'Редактор',
+                        'reader': 'Читатель',
+                      }[i['role']] ??
+                      'Участник',
+                ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -687,6 +694,10 @@ class _WorkspaceHomePageState extends State<WorkspaceHomePage> {
                                 () => GlobalKey<PageEditorState>(),
                               ),
                               page: p,
+                              children: _pages
+                                  .where((v) => v.parentId == p.id)
+                                  .toList(),
+                              onOpenPage: _open,
                               onChanged: _renamed,
                               onBack: () => setState(() => _active = null),
                               onDeleteRequested: () => _pageAction(p, 'delete'),

@@ -18,8 +18,12 @@ class PageEditorPage extends StatefulWidget {
     required this.onBack,
     required this.onDeleteRequested,
     this.onChanged,
+    this.children = const [],
+    this.onOpenPage,
   });
   final PageRecord page;
+  final List<PageRecord> children;
+  final ValueChanged<String>? onOpenPage;
   final VoidCallback onBack, onDeleteRequested;
   final ValueChanged<PageRecord>? onChanged;
   @override
@@ -28,6 +32,7 @@ class PageEditorPage extends StatefulWidget {
 
 class PageEditorState extends State<PageEditorPage> {
   final _api = EditorService.instance;
+  final _tableKeys = <String, GlobalKey<TableEditorState>>{};
   final _title = TextEditingController();
   List<BlockRecord> _blocks = [];
   final Map<String, Map<String, dynamic>> _pending = {};
@@ -41,7 +46,16 @@ class PageEditorState extends State<PageEditorPage> {
   bool get writable => widget.page.canEdit;
   Future<bool> saveBeforeClose() async {
     await _flush();
+    if (!await _saveTables()) return false;
     return _pending.isEmpty && _pendingTitle == null && !_working;
+  }
+
+  Future<bool> _saveTables() async {
+    for (final key in _tableKeys.values.toList()) {
+      if (key.currentState != null && !await key.currentState!.savePending())
+        return false;
+    }
+    return true;
   }
 
   @override
@@ -161,6 +175,8 @@ class PageEditorState extends State<PageEditorPage> {
       if (_pending.isNotEmpty || _pendingTitle != null) {
         throw StateError('Сначала сохраните изменения: нажмите «Повторить».');
       }
+      if (!await _saveTables())
+        throw StateError('Сначала исправьте несохранённые ячейки таблицы.');
       await work();
     } catch (e) {
       if (mounted) notice(context, errorText(e));
@@ -383,13 +399,24 @@ class PageEditorState extends State<PageEditorPage> {
           Expanded(
             child: b.tableId != null
                 ? TableEditor(
-                    key: ValueKey(b.tableId),
+                    key: _tableKeys.putIfAbsent(
+                      b.tableId!,
+                      () => GlobalKey<TableEditorState>(),
+                    ),
                     tableId: b.tableId!,
                     writable: writable && !_working,
                     onChanged: () {},
                   )
                 : b.content['file_id'] != null
                 ? _file(b)
+                : b.type == 'list'
+                ? _ListInput(
+                    key: ValueKey('list-${b.id}'),
+                    text: b.content['text']?.toString() ?? '',
+                    writable: writable && !_working,
+                    color: colorValue(style['text_color']),
+                    onChanged: (text) => _edit(b, {'text': text}),
+                  )
                 : _BlockInput(
                     key: ValueKey('input-${b.id}'),
                     block: b,
@@ -571,6 +598,15 @@ class PageEditorState extends State<PageEditorPage> {
                       _schedule();
                     },
                   ),
+                  for (final child in widget.children)
+                    ListTile(
+                      leading: const Icon(Icons.description_outlined),
+                      title: Text(child.title),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: widget.onOpenPage == null
+                          ? null
+                          : () => widget.onOpenPage!(child.id),
+                    ),
                   if (writable)
                     Wrap(
                       spacing: 8,
@@ -642,7 +678,8 @@ class PageEditorState extends State<PageEditorPage> {
                       padding: EdgeInsets.all(30),
                       child: Text('Пока нет блоков'),
                     ),
-                  if (bounds.maxWidth < 760) ...[
+                  if (bounds.maxWidth < 760 ||
+                      _blocks.any((b) => b.tableId != null)) ...[
                     for (final b in _blocks) ...[
                       if (writable) _drop(columnOf(b), b.id),
                       _block(b),
@@ -757,13 +794,13 @@ class _BlockInputState extends State<_BlockInput> {
             fontFamily: b.type == 'code' ? 'monospace' : null,
           ),
           decoration: InputDecoration(
+            filled: false,
             border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
             hintText: field == 'url' ? 'https://…' : 'Введите текст',
-            prefixText: b.type == 'list'
-                ? '• '
-                : b.type == 'quote'
-                ? '❝ '
-                : null,
+            prefixText: b.type == 'quote' ? '« ' : null,
+            suffixText: b.type == 'quote' ? ' »' : null,
           ),
           onChanged: (v) => widget.onChanged({field: v}),
         ),
@@ -784,4 +821,146 @@ class _BlockInputState extends State<_BlockInput> {
       ],
     );
   }
+}
+
+class _ListInput extends StatefulWidget {
+  const _ListInput({
+    super.key,
+    required this.text,
+    required this.writable,
+    required this.color,
+    required this.onChanged,
+  });
+  final String text;
+  final bool writable;
+  final Color? color;
+  final ValueChanged<String> onChanged;
+  @override
+  State<_ListInput> createState() => _ListInputState();
+}
+
+class _ListInputState extends State<_ListInput> {
+  late final _items = widget.text
+      .split('\n')
+      .map((v) => TextEditingController(text: v))
+      .toList();
+  final _nodes = <TextEditingController, FocusNode>{};
+  @override
+  void didUpdateWidget(covariant _ListInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != _items.map((c) => c.text).join('\n')) {
+      final lines = widget.text.split('\n');
+      while (_items.length < lines.length) {
+        _items.add(TextEditingController());
+      }
+      for (var i = 0; i < lines.length; i++) {
+        _items[i].text = lines[i];
+      }
+      // External changes are rare; dispose removed inputs after the frame.
+      final removed = _items.skip(lines.length).toList();
+      _items.removeRange(lines.length, _items.length);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final c in removed) {
+          _nodes.remove(c)?.dispose();
+          c.dispose();
+        }
+      });
+    }
+  }
+
+  void emit() => widget.onChanged(_items.map((c) => c.text).join('\n'));
+  void add(int i) {
+    final c = TextEditingController();
+    final n = FocusNode();
+    setState(() {
+      _items.insert(i + 1, c);
+      _nodes[c] = n;
+    });
+    emit();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) n.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final c in _items) {
+      c.dispose();
+    }
+    for (final n in _nodes.values) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      for (var i = 0; i < _items.length; i++)
+        Row(
+          key: ObjectKey(_items[i]),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 13, right: 8),
+              child: Text('•', style: TextStyle(color: widget.color)),
+            ),
+            Expanded(
+              child: TextField(
+                controller: _items[i],
+                focusNode: _nodes.putIfAbsent(_items[i], () => FocusNode()),
+                readOnly: !widget.writable,
+                style: TextStyle(color: widget.color),
+                decoration: const InputDecoration(
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  hintText: 'Элемент списка',
+                ),
+                textInputAction: TextInputAction.next,
+                onSubmitted: (_) => add(i),
+                onChanged: (value) {
+                  if (value.contains('\n')) {
+                    final lines = value.split('\n');
+                    setState(() {
+                      _items[i].text = lines.first;
+                      _items.insertAll(
+                        i + 1,
+                        lines
+                            .skip(1)
+                            .map((v) => TextEditingController(text: v)),
+                      );
+                    });
+                  }
+                  emit();
+                },
+              ),
+            ),
+            if (widget.writable && _items.length > 1)
+              IconButton(
+                tooltip: 'Удалить пункт',
+                icon: const Icon(Icons.close, size: 14),
+                onPressed: () {
+                  final c = _items[i];
+                  setState(() => _items.removeAt(i));
+                  emit();
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _nodes.remove(c)?.dispose();
+                    c.dispose();
+                  });
+                },
+              ),
+          ],
+        ),
+      if (widget.writable)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () => add(_items.length - 1),
+            child: const Text('+ Пункт'),
+          ),
+        ),
+    ],
+  );
 }
